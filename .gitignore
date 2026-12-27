@@ -1,0 +1,5 @@
+node_modules/
+.principal-password
+.bootstrap-secret
+.student-temp-passwords.json
+.neon

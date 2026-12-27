@@ -1,0 +1,29 @@
+# TAHIR LMS on Netlify (free) + free Postgres (Neon/Supabase)
+# Static PWA in public/, API as a Netlify Function wrapping api/index.js.
+# Set DATABASE_URL and SETUP_SECRET in Netlify: Site settings > Environment variables.
+
+[build]
+  publish = "public"
+  command = "npm ci --omit=dev"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# Past-paper PDFs: cache one day
+[[headers]]
+  for = "/past-papers/*"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
+
+# Service worker must never be stale-cached (PWA updates)
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"

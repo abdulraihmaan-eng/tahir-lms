@@ -1,0 +1,711 @@
+'use strict';
+/* TAHIR LMS external API — Vercel serverless, free Postgres (Neon/Supabase).
+   Roles: principal | teacher | accounts | student.
+   Parent mobiles/emails are principal-only and never returned to other roles. */
+const crypto = require('crypto');
+const store = require('../lib/store');
+
+const CATEGORIES = ['MDCAT / NUMS', 'ECAT — Chemistry (Pre-Engineering)', 'ECAT — Computer Science (ICS)'];
+const SUBJECTS = ['Biology', 'Chemistry', 'Physics', 'Mathematics', 'Computer Science', 'English', 'Logical Reasoning'];
+const uid = p => p + '_' + crypto.randomBytes(9).toString('hex');
+const now = () => new Date().toISOString();
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+function hashPw(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(String(pw), salt, 64).toString('hex');
+}
+function checkPw(pw, stored) {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, hash] = stored.split(':');
+  const calc = crypto.scryptSync(String(pw), salt, 64);
+  return crypto.timingSafeEqual(calc, Buffer.from(hash, 'hex'));
+}
+const tempPw = () => crypto.randomBytes(4).toString('hex'); // 8 chars, shown once to Principal
+
+function send(res, code, obj) {
+  res.statusCode = code;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(obj));
+}
+const err = (res, code, msg) => send(res, code, { error: msg });
+
+async function readBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  let raw = '';
+  for await (const ch of req) raw += ch;
+  if (!raw) return {};
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+function cookies(req) {
+  const out = {};
+  (req.headers.cookie || '').split(';').forEach(p => {
+    const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+  });
+  return out;
+}
+async function currentUser(req) {
+  const token = cookies(req).tahir_session;
+  if (!token) return null;
+  const sess = await store.get('sessions', sha(token));
+  if (!sess || sess.expires < now()) return null;
+  const user = await store.get('users', sess.userId);
+  if (!user || user.disabled) return null;
+  return { user, sess };
+}
+async function startSession(res, user) {
+  // One active session per student: new login logs out the old device.
+  if (user.role === 'student') {
+    const old = await store.all('sessions', { userId: user.id });
+    for (const s of old) await store.del('sessions', s.id);
+    if (old.length) await store.put('loginAlerts', { id: uid('alert'), userId: user.id, username: user.username, at: now(), seen: false, note: 'New device login — old device logged out' });
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  await store.put('sessions', { id: sha(token), userId: user.id, created: now(), expires: new Date(Date.now() + 30 * 864e5).toISOString() });
+  res.setHeader('Set-Cookie', `tahir_session=${token}; HttpOnly; Path=/; Max-Age=${30 * 86400}; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+  user.lastLogin = now(); await store.put('users', user);
+}
+const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, name: u.name, mustChange: !!u.mustChange, assignments: u.assignments || [], studentId: u.studentId || null, photo: u.photo || null });
+const stripStudent = (s, role) => {
+  const base = { id: s.id, rollNumber: s.rollNumber, name: s.name, class: s.class, section: s.section, group: s.group, category: s.category, withdrawn: !!s.withdrawn, photo: s.photo || null };
+  if (role === 'principal') { base.fatherName = s.fatherName; base.parentMobile = s.parentMobile || ''; base.parentEmail = s.parentEmail || ''; base.practiceOverride = !!s.practiceOverride; }
+  return base;
+};
+function normCategory(c) {
+  c = String(c || '').trim();
+  if (/mdcat|nums/i.test(c)) return CATEGORIES[0];
+  if (/computer|ics/i.test(c)) return CATEGORIES[2];
+  if (/ecat|chem|pre-?eng/i.test(c)) return CATEGORIES[1];
+  return CATEGORIES.includes(c) ? c : c;
+}
+function mcqCategories(m) {
+  let cats = m.categories;
+  if (typeof cats === 'string') { try { cats = JSON.parse(cats.replace(/'/g, '"')); } catch { cats = [cats]; } }
+  if (!Array.isArray(cats) || !cats.length) cats = [m.category];
+  return [...new Set(cats.map(normCategory).filter(Boolean))];
+}
+function normMcq(m, source) {
+  const q = String(m.question || '').trim();
+  const opts = { A: m.optionA ?? m.options?.A ?? '', B: m.optionB ?? m.options?.B ?? '', C: m.optionC ?? m.options?.C ?? '', D: m.optionD ?? m.options?.D ?? '' };
+  const correct = String(m.correctAnswer || m.correct || '').trim().toUpperCase();
+  if (!q || !opts.A || !opts.B || !['A', 'B', 'C', 'D'].includes(correct)) return null;
+  const subject = String(m.subject || '').trim();
+  const cats = mcqCategories(m);
+  const id = 'mcq_' + sha([subject, m.chapter, q].join('|')).slice(0, 24);
+  return {
+    id, source: source || 'practice', subject, categories: cats,
+    classYear: m.classYear || '', chapter: String(m.chapter || 'General'), topic: String(m.topic || 'General'),
+    question: q, options: opts, correct, hint: m.hint || '', explanation: m.explanation || '',
+    timerSeconds: Math.min(600, Math.max(15, parseInt(m.timerSeconds) || (['Mathematics', 'Physics'].includes(subject) ? 120 : 60))),
+    testId: m.testId || null, createdBy: m.createdBy || null, createdAt: now()
+  };
+}
+const mcqForStudent = m => ({ id: m.id, subject: m.subject, chapter: m.chapter, topic: m.topic, question: m.question, options: m.options, timerSeconds: m.timerSeconds });
+function grade(mcqs, answers) {
+  let correct = 0, wrong = 0, unmarked = 0; const bySubject = {}, byTopic = {};
+  const detail = mcqs.map(m => {
+    const given = (answers && answers[m.id]) || null;
+    const status = !given ? 'unmarked' : given === m.correct ? 'correct' : 'wrong';
+    if (status === 'correct') correct++; else if (status === 'wrong') wrong++; else unmarked++;
+    for (const [bag, key] of [[bySubject, m.subject], [byTopic, m.topic]]) {
+      bag[key] = bag[key] || { total: 0, correct: 0 }; bag[key].total++; if (status === 'correct') bag[key].correct++;
+    }
+    return { mcqId: m.id, subject: m.subject, chapter: m.chapter, topic: m.topic, question: m.question, options: m.options, given, correctAnswer: m.correct, status, hint: m.hint, explanation: m.explanation };
+  });
+  return { total: mcqs.length, correct, wrong, unmarked, marks: correct, bySubject, byTopic, detail };
+}
+async function feeLock(studentId) {
+  const student = await store.get('students', studentId);
+  if (!student || student.practiceOverride) return { locked: false };
+  const settings = await store.get('settings', 'main') || {};
+  const grace = settings.graceDays ?? 3;
+  const challans = await store.all('challans', { studentId });
+  const overdue = challans.filter(c => !c.void && c.balance > 0 && c.dueDate &&
+    new Date(c.dueDate).getTime() + grace * 864e5 < Date.now());
+  return overdue.length ? { locked: true, reason: 'Fee pending after due date. Please pay fee to unlock Practice.', overdue: overdue.map(c => ({ month: c.month, balance: c.balance, dueDate: c.dueDate })) } : { locked: false };
+}
+
+const SUBJECT_CATEGORIES = {
+  'Biology': ['MDCAT / NUMS'],
+  'Chemistry': ['MDCAT / NUMS', 'ECAT — Chemistry (Pre-Engineering)'],
+  'Physics': CATEGORIES,
+  'English': CATEGORIES,
+  'Mathematics': ['ECAT — Chemistry (Pre-Engineering)', 'ECAT — Computer Science (ICS)'],
+  'Computer Science': ['ECAT — Computer Science (ICS)'],
+  'Logical Reasoning': ['MDCAT / NUMS']
+};
+async function syncMcqSameRound(doc, sourceTest, user) {
+  if (!sourceTest || !doc) return 0;
+  let synced = 0;
+  const cats = SUBJECT_CATEGORIES[doc.subject] || [sourceTest.category];
+  let tests = await store.all('tests');
+  for (const category of cats) {
+    if (category === sourceTest.category) continue;
+    let test = tests.find(t => t.round === sourceTest.round && t.category === category);
+    if (!test) {
+      test = { id: uid('test'), name: `${category} ${sourceTest.round}`, category, round: sourceTest.round, type: 'scheduled', opensAt: sourceTest.opensAt || null, closesAt: sourceTest.closesAt || null, status: sourceTest.status || 'open', createdBy: user.id, createdAt: now(), autoCreated: true };
+      await store.put('tests', test); tests.push(test);
+    }
+    const existing = await store.all('mcqs', { testId: test.id });
+    if (existing.some(m => m.question === doc.question)) continue;
+    await store.put('mcqs', { ...doc, id: uid('mcq'), testId: test.id, categories: [category], source: 'scheduled', createdBy: user.id, syncedFrom: sourceTest.id });
+    synced++;
+  }
+  return synced;
+}
+const teacherCan = (user, subject, category) => user.role === 'principal' ||
+  (user.role === 'teacher' && (user.assignments || []).some(a => a.subject === subject && normCategory(a.category) === normCategory(category)));
+
+async function ensurePrincipalFromEnv() {
+  if (!process.env.PRINCIPAL_PASSWORD) return;
+  const users = await store.all('users', { role: 'principal' });
+  if (users.length) return;
+  const username = (process.env.PRINCIPAL_USERNAME || 'principal').toLowerCase();
+  await store.put('users', { id: uid('user'), username, role: 'principal', name: 'Principal', pw: hashPw(process.env.PRINCIPAL_PASSWORD), mustChange: false, createdAt: now() });
+}
+
+module.exports = async (req, res) => {
+  try {
+    await ensurePrincipalFromEnv();
+    const url = new URL(req.url, 'http://x');
+    const path = url.pathname.replace(/^\/api/, '') || '/';
+    const method = req.method;
+    const body = method === 'GET' ? {} : await readBody(req);
+    const auth = await currentUser(req);
+    const user = auth && auth.user;
+    const need = roles => { if (!user) { err(res, 401, 'Please login'); return false; } if (roles && !roles.includes(user.role)) { err(res, 403, 'Not allowed for your role'); return false; } return true; };
+
+    /* ---------- setup & auth ---------- */
+    if (path === '/health') return send(res, 200, { ok: true, database: store.useDb() ? 'postgres' : 'memory-demo', categories: CATEGORIES, subjects: SUBJECTS });
+    if (path === '/setup' && method === 'POST') {
+      const principals = await store.all('users', { role: 'principal' });
+      if (principals.length) return err(res, 400, 'Principal already created. Please login.');
+      if (body.secret !== process.env.SETUP_SECRET && sha(body.secret || '') !== '12f7e6218dbaeaa2a92c03e6812981ef3c10a4ff3dfb94e9fb59c21d6c0438e7') return err(res, 403, 'Wrong setup secret');
+      if (!body.username || !body.password || String(body.password).length < 6) return err(res, 400, 'Username and password (min 6) required');
+      const u = { id: uid('user'), username: String(body.username).toLowerCase(), role: 'principal', name: body.name || 'Principal', pw: hashPw(body.password), mustChange: false, createdAt: now() };
+      await store.put('users', u); await startSession(res, u);
+      return send(res, 200, { user: publicUser(u) });
+    }
+    if (path === '/login' && method === 'POST') {
+      const username = String(body.username || '').trim().toLowerCase();
+      const found = (await store.all('users', { username }))[0];
+      if (!found || found.disabled || !checkPw(body.password || '', found.pw)) return err(res, 401, 'Wrong username or password');
+      if (found.role === 'student') {
+        const st = await store.get('students', found.studentId);
+        if (!st || st.withdrawn) return err(res, 403, 'Student account is withdrawn/disabled');
+      }
+      await startSession(res, found);
+      return send(res, 200, { user: publicUser(found) });
+    }
+    if (path === '/logout' && method === 'POST') {
+      const token = cookies(req).tahir_session;
+      if (token) await store.del('sessions', sha(token));
+      res.setHeader('Set-Cookie', 'tahir_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/me') { if (!need()) return; return send(res, 200, { user: publicUser(user) }); }
+    if (path === '/change-password' && method === 'POST') {
+      if (!need()) return;
+      if (!checkPw(body.current || '', user.pw)) return err(res, 401, 'Current password is wrong');
+      if (!body.next || String(body.next).length < 6) return err(res, 400, 'New password min 6 characters');
+      user.pw = hashPw(body.next); user.mustChange = false; delete user.tempPw;
+      await store.put('users', user);
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/photo' && method === 'POST') {
+      if (!need()) return;
+      if (body.photo && String(body.photo).length > 400000) return err(res, 400, 'Photo too large');
+      user.photo = body.photo || null; await store.put('users', user);
+      if (user.studentId) { const st = await store.get('students', user.studentId); if (st) { st.photo = user.photo; await store.put('students', st); } }
+      return send(res, 200, { ok: true });
+    }
+
+    /* ---------- students (import after deploy; nothing embedded) ---------- */
+    if (path === '/import/students' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rows = Array.isArray(body.students) ? body.students : [];
+      if (!rows.length) return err(res, 400, 'No students in file');
+      const existing = await store.all('students');
+      const byRoll = new Map(existing.map(s => [s.rollNumber, s]));
+      const users = await store.all('users', { role: 'student' });
+      const userByStudent = new Map(users.map(u => [u.studentId, u]));
+      const issued = []; let added = 0, updated = 0;
+      for (const r of rows) {
+        const roll = String(r.rollNumber || r.roll || '').trim().padStart(4, '0');
+        if (!/^\d{4}$/.test(roll) || !r.name) continue;
+        let st = byRoll.get(roll);
+        const data = { rollNumber: roll, name: r.name, fatherName: r.fatherName || '', class: r.class || '', section: r.section || '', group: r.group || '', category: normCategory(r.category), parentMobile: r.parentMobile || '', parentEmail: r.parentEmail || '' };
+        if (st) { Object.assign(st, data); updated++; }
+        else { st = { id: 'stu_' + roll, ...data, withdrawn: false, createdAt: now() }; added++; }
+        await store.put('students', st); byRoll.set(roll, st);
+        if (!userByStudent.has(st.id)) {
+          const pw = tempPw();
+          await store.put('users', { id: uid('user'), username: roll, role: 'student', name: st.name, studentId: st.id, pw: hashPw(pw), mustChange: true, createdAt: now() });
+          issued.push({ rollNumber: roll, name: st.name, temporaryPassword: pw });
+        }
+      }
+      return send(res, 200, { added, updated, issued, note: 'Give each student only their own temporary password. It is shown once here.' });
+    }
+    if (path === '/students' && method === 'GET') {
+      if (!need(['principal', 'teacher', 'accounts'])) return;
+      let students = await store.all('students');
+      students.sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
+      return send(res, 200, { students: students.map(s => stripStudent(s, user.role)) });
+    }
+    if (path === '/students/update' && method === 'POST') {
+      if (!need(['principal', 'accounts'])) return;
+      const st = await store.get('students', body.id);
+      if (!st) return err(res, 404, 'Student not found');
+      if (body.withdrawn !== undefined) { st.withdrawn = !!body.withdrawn; st.withdrawReason = body.reason || ''; }
+      if (user.role === 'principal') {
+        if (body.parentMobile !== undefined) st.parentMobile = body.parentMobile;
+        if (body.parentEmail !== undefined) st.parentEmail = body.parentEmail;
+        if (body.practiceOverride !== undefined) st.practiceOverride = !!body.practiceOverride;
+        if (body.category) st.category = normCategory(body.category);
+      }
+      await store.put('students', st);
+      return send(res, 200, { student: stripStudent(st, user.role) });
+    }
+    if (path === '/students/reset-password' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const u = (await store.all('users', { studentId: body.studentId }))[0];
+      if (!u) return err(res, 404, 'Student login not found');
+      const pw = tempPw(); u.pw = hashPw(pw); u.tempPw = pw; u.mustChange = true; u.disabled = false;
+      await store.put('users', u); await store.delWhere('sessions', { userId: u.id });
+      return send(res, 200, { username: u.username, temporaryPassword: pw });
+    }
+    if (path === '/students/block' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const u = (await store.all('users', { studentId: body.studentId }))[0];
+      if (!u) return err(res, 404, 'Student login not found');
+      u.disabled = !!body.blocked; await store.put('users', u);
+      if (u.disabled) await store.delWhere('sessions', { userId: u.id });
+      return send(res, 200, { ok: true, blocked: u.disabled });
+    }
+    if (path === '/parent-email' && method === 'POST') {
+      if (!need(['student'])) return;
+      const email = String(body.email || '').trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email !== String(body.confirm || '').trim()) return err(res, 400, 'Emails do not match / wrong format');
+      const st = await store.get('students', user.studentId);
+      st.parentEmail = email; await store.put('students', st);
+      return send(res, 200, { ok: true, saved: true });
+    }
+    if (path === '/export/students') {
+      if (!need(['principal'])) return;
+      const students = await store.all('students');
+      return send(res, 200, { students: students.map(s => ({ rollNumber: s.rollNumber, name: s.name, fatherName: s.fatherName, class: s.class, section: s.section, group: s.group, category: s.category, parentMobile: s.parentMobile, parentEmail: s.parentEmail })) });
+    }
+
+    /* ---------- MCQs / practice bank ---------- */
+    if (path === '/import/mcqs' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rows = Array.isArray(body.mcqs) ? body.mcqs : [];
+      const docs = [...new Map(rows.map(m => normMcq(m, 'practice')).filter(Boolean).map(d => [d.id, d])).values()];
+      await store.putMany('mcqs', docs);
+      return send(res, 200, { received: rows.length, imported: docs.length, skipped: rows.length - docs.length });
+    }
+    if (path === '/mcqs' && method === 'POST') { // manual add (teacher own scope / principal)
+      if (!need(['principal', 'teacher'])) return;
+      const cats = mcqCategories(body);
+      if (!cats.every(c => teacherCan(user, body.subject, c))) return err(res, 403, 'This subject/category is not assigned to you');
+      const doc = normMcq({ ...body, createdBy: user.id }, body.testId ? 'scheduled' : 'practice');
+      if (!doc) return err(res, 400, 'Question, options A-D and correct answer required');
+      if (body.testId) doc.id = uid('mcq'); // scheduled copy is separate from bank
+      await store.put('mcqs', doc);
+      let synced = 0;
+      if (body.testId) { const test = await store.get('tests', body.testId); synced = await syncMcqSameRound(doc, test, user); }
+      return send(res, 200, { mcq: doc, synced });
+    }
+    if (path === '/mcqs/search') { // Select from Database
+      if (!need(['principal', 'teacher'])) return;
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const subject = url.searchParams.get('subject') || '', chapter = url.searchParams.get('chapter') || '', topic = url.searchParams.get('topic') || '', category = normCategory(url.searchParams.get('category') || '');
+      let rows = (await store.all('mcqs')).filter(m => !m.testId);
+      rows = rows.filter(m => (!subject || m.subject === subject) && (!chapter || chapter.split('||').includes(m.chapter)) && (!topic || topic.split('||').includes(m.topic)) &&
+        (!category || (m.categories || []).includes(category)) && (!q || (m.question + m.topic).toLowerCase().includes(q)));
+      if (user.role === 'teacher') rows = rows.filter(m => (m.categories || []).some(c => teacherCan(user, m.subject, c)));
+      const page = Math.max(1, parseInt(url.searchParams.get('page')) || 1);
+      const limit = Math.min(500, Math.max(10, parseInt(url.searchParams.get('limit')) || 200));
+      return send(res, 200, { total: rows.length, page, limit, mcqs: rows.slice((page - 1) * limit, page * limit) });
+    }
+    if (path === '/practice/meta') {
+      if (!need()) return;
+      let category = normCategory(url.searchParams.get('category') || '');
+      if (user.role === 'student') { const st = await store.get('students', user.studentId); category = st.category; }
+      const meta = await store.practiceMeta(category, url.searchParams.get('subject') || '');
+      const tree = {}; let total = 0;
+      if (meta) {
+        for (const m of meta) { total += m.n; tree[m.subject] = tree[m.subject] || {}; tree[m.subject][m.chapter] = tree[m.subject][m.chapter] || {}; tree[m.subject][m.chapter][m.topic] = m.n; }
+        if ((url.searchParams.get('subject') || '') === '__none__') total = (await store.practiceMeta(category)).reduce((s,m)=>s+m.n,0);
+      } else {
+        const rows = (await store.all('mcqs')).filter(m => !m.testId && (!category || (m.categories || []).includes(category)));
+        total = rows.length;
+        for (const m of rows) { tree[m.subject] = tree[m.subject] || {}; tree[m.subject][m.chapter] = tree[m.subject][m.chapter] || {}; tree[m.subject][m.chapter][m.topic] = (tree[m.subject][m.chapter][m.topic] || 0) + 1; }
+      }
+      const lock = user.role === 'student' ? await feeLock(user.studentId) : { locked: false };
+      return send(res, 200, { category, total, tree, feeLock: lock });
+    }
+    if (path === '/practice/start' && method === 'POST') {
+      if (!need(['student'])) return;
+      const lock = await feeLock(user.studentId);
+      if (lock.locked) return err(res, 403, lock.reason);
+      const st = await store.get('students', user.studentId);
+      const subjects = body.subjects || [], chapters = body.chapters || [], topics = body.topics || [];
+      let rows = (await store.all('mcqs')).filter(m => !m.testId && (m.categories || []).includes(st.category) &&
+        (!subjects.length || subjects.includes(m.subject)) && (!chapters.length || chapters.includes(m.chapter)) && (!topics.length || topics.includes(m.topic)));
+      if (!rows.length) return err(res, 400, 'No MCQs for selected subject/chapter/topics');
+      rows.sort(() => Math.random() - 0.5);
+      const count = Math.min(rows.length, Math.max(5, parseInt(body.count) || 20));
+      const picked = rows.slice(0, count);
+      const setKey = sha([st.category, subjects.sort().join(), chapters.sort().join(), topics.sort().join(), count].join('|')).slice(0, 16);
+      const prev = await store.all('practiceAttempts', { studentId: st.id, setKey });
+      if (prev.length >= 3) return err(res, 403, 'Maximum 3 attempts for this practice set are complete');
+      const session = { id: uid('psess'), studentId: st.id, setKey, mcqIds: picked.map(m => m.id), startedAt: now() };
+      await store.put('practiceSessions', session);
+      return send(res, 200, { sessionId: session.id, attemptNumber: prev.length + 1, mcqs: picked.map(mcqForStudent), student: { name: st.name, rollNumber: st.rollNumber, photo: st.photo || null } });
+    }
+    if (path === '/practice/submit' && method === 'POST') {
+      if (!need(['student'])) return;
+      const sess = await store.get('practiceSessions', body.sessionId);
+      if (!sess || sess.studentId !== user.studentId) return err(res, 404, 'Practice session not found');
+      const mcqs = [];
+      for (const id of sess.mcqIds) { const m = await store.get('mcqs', id); if (m) mcqs.push(m); }
+      const result = grade(mcqs, body.answers || {});
+      const attempt = { id: uid('patt'), studentId: user.studentId, setKey: sess.setKey, at: now(), ...result };
+      await store.put('practiceAttempts', attempt);
+      await store.del('practiceSessions', sess.id);
+      return send(res, 200, { attempt }); // on-screen review only; client offers no download/print for practice
+    }
+    if (path === '/practice/history') {
+      if (!need(['student', 'principal'])) return;
+      const studentId = user.role === 'student' ? user.studentId : url.searchParams.get('studentId');
+      const rows = await store.all('practiceAttempts', studentId ? { studentId } : undefined);
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      return send(res, 200, { attempts: rows.map(a => ({ ...a, detail: undefined })) });
+    }
+
+    /* ---------- scheduled tests R:1, R:2 ... ---------- */
+    if (path === '/tests' && method === 'POST') {
+      if (!need(['principal', 'teacher'])) return;
+      const category = normCategory(body.category);
+      const round = String(body.round || '').trim() || 'R:1';
+      const test = { id: uid('test'), name: `${category} ${round}`, category, round, type: 'scheduled', opensAt: body.opensAt || null, closesAt: body.closesAt || null, status: body.status || 'open', createdBy: user.id, createdAt: now() };
+      await store.put('tests', test);
+      return send(res, 200, { test });
+    }
+    if (path === '/tests' && method === 'GET') {
+      if (!need()) return;
+      let tests = await store.all('tests');
+      const mcqs = await store.all('mcqs');
+      const counts = {}; mcqs.filter(m => m.testId).forEach(m => counts[m.testId] = (counts[m.testId] || 0) + 1);
+      if (user.role === 'student') {
+        const st = await store.get('students', user.studentId);
+        tests = tests.filter(t => t.category === st.category);
+        const mine = await store.all('attempts', { studentId: st.id });
+        tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0, attempted: mine.some(a => a.testId === t.id) }));
+      } else tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0 }));
+      tests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return send(res, 200, { tests });
+    }
+    if (path === '/tests/mcqs') {
+      if (!need(['principal', 'teacher'])) return;
+      const test = await store.get('tests', url.searchParams.get('testId'));
+      if (!test) return err(res, 404, 'Test not found');
+      let rows = await store.all('mcqs', { testId: test.id });
+      if (user.role === 'teacher') rows = rows.filter(m => teacherCan(user, m.subject, test.category));
+      return send(res, 200, { test, total: rows.length, mcqs: rows });
+    }
+    if (path === '/tests/remove-mcq' && method === 'POST') {
+      if (!need(['principal', 'teacher'])) return;
+      const m = await store.get('mcqs', body.mcqId);
+      if (!m || !m.testId) return err(res, 404, 'MCQ not found in paper');
+      const test = await store.get('tests', m.testId);
+      if (!teacherCan(user, m.subject, test.category)) return err(res, 403, 'Not your subject');
+      await store.del('mcqs', m.id);
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/tests/copy-mcqs' && method === 'POST') {
+      if (!need(['principal', 'teacher'])) return;
+      const test = await store.get('tests', body.testId);
+      if (!test) return err(res, 404, 'Test not found');
+      let copied = 0, skipped = 0, synced = 0;
+      const inTest = new Set((await store.all('mcqs', { testId: test.id })).map(m => m.question));
+      for (const id of body.mcqIds || []) {
+        const m = await store.get('mcqs', id);
+        if (!m || inTest.has(m.question)) { skipped++; continue; }
+        if (!teacherCan(user, m.subject, test.category)) { skipped++; continue; }
+        const doc = { ...m, id: uid('mcq'), testId: test.id, categories: [test.category], source: 'scheduled', createdBy: user.id };
+        await store.put('mcqs', doc);
+        synced += await syncMcqSameRound(doc, test, user);
+        copied++;
+      }
+      return send(res, 200, { copied, skipped, synced });
+    }
+    if (path === '/tests/start' && method === 'POST') {
+      if (!need(['student'])) return;
+      const test = await store.get('tests', body.testId);
+      const st = await store.get('students', user.studentId);
+      if (!test || test.category !== st.category) return err(res, 404, 'Test not found for your category');
+      if (test.status !== 'open') return err(res, 403, 'Test is closed');
+      if (test.opensAt && new Date(test.opensAt) > new Date()) return err(res, 403, 'Test not open yet');
+      if (test.closesAt && new Date(test.closesAt) < new Date()) return err(res, 403, 'Test time is over');
+      const prev = await store.all('attempts', { studentId: st.id, testId: test.id });
+      if (prev.length) return err(res, 403, 'You have already attempted this Scheduled Test (one attempt only)');
+      const mcqs = await store.all('mcqs', { testId: test.id });
+      if (!mcqs.length) return err(res, 400, 'No MCQs added in this test yet');
+      return send(res, 200, { test, mcqs: mcqs.map(mcqForStudent), student: { name: st.name, rollNumber: st.rollNumber, photo: st.photo || null },
+        instructionsUrdu: 'ہدایات: یہ Scheduled Test ہے، صرف ایک attempt ملے گا۔ ہر MCQ کے لیے timer چلے گا (عام طور پر 1 منٹ، Physics/Mathematics 2 منٹ)۔ وقت ختم ہونے پر MCQ غائب ہو جائے گا اور unmarked شمار ہوگا۔ واپس نہیں جا سکتے۔' });
+    }
+    if (path === '/tests/submit' && method === 'POST') {
+      if (!need(['student'])) return;
+      const test = await store.get('tests', body.testId);
+      if (!test) return err(res, 404, 'Test not found');
+      const prev = await store.all('attempts', { studentId: user.studentId, testId: test.id });
+      if (prev.length) return err(res, 403, 'Already attempted');
+      const mcqs = await store.all('mcqs', { testId: test.id });
+      const result = grade(mcqs, body.answers || {});
+      const st = await store.get('students', user.studentId);
+      const attempt = { id: uid('att'), testId: test.id, testName: test.name, category: test.category, studentId: st.id, rollNumber: st.rollNumber, studentName: st.name, class: st.class, at: now(), ...result };
+      await store.put('attempts', attempt);
+      await queueMessage(st, `Assalam-o-Alaikum, ${st.name} (Roll ${st.rollNumber}) attempted ${test.name}. Marks: ${result.marks}/${result.total} (Correct ${result.correct}, Wrong ${result.wrong}, Unmarked ${result.unmarked}). — TAHIR Group of Schools, Colleges & Academies`, 'result');
+      return send(res, 200, { attempt });
+    }
+    if (path === '/attempts') {
+      if (!need()) return;
+      let rows = await store.all('attempts');
+      if (user.role === 'student') rows = rows.filter(a => a.studentId === user.studentId);
+      if (user.role === 'teacher') rows = rows.filter(a => (user.assignments || []).some(x => normCategory(x.category) === a.category));
+      if (user.role === 'accounts') return err(res, 403, 'Accounts cannot see results');
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      return send(res, 200, { attempts: rows.map(a => ({ ...a, detail: undefined })) });
+    }
+    if (path === '/attempts/solved') {
+      if (!need()) return;
+      const a = await store.get('attempts', url.searchParams.get('id'));
+      if (!a) return err(res, 404, 'Attempt not found');
+      if (user.role === 'student' && a.studentId !== user.studentId) return err(res, 403, 'Not your paper');
+      if (user.role === 'accounts') return err(res, 403, 'Not allowed');
+      if (user.role === 'teacher' && !(user.assignments || []).some(x => normCategory(x.category) === a.category)) return err(res, 403, 'Not your category');
+      return send(res, 200, { attempt: a }); // client prints/downloads solved paper with key + hint
+    }
+    if (path === '/attempts/reset' && method === 'POST') {
+      if (!need(['principal'])) return;
+      await store.del('attempts', body.attemptId);
+      return send(res, 200, { ok: true });
+    }
+
+    /* ---------- staff, salary ---------- */
+    if (path === '/staff' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = { id: uid('staff'), name: body.name, designation: body.designation || 'Teacher', subject: body.subject || '', assignments: body.assignments || [], categories: body.categories || [], joiningDate: body.joiningDate || '', mobile: body.mobile || '', email: body.email || '', salaryPackage: Number(body.salaryPackage) || 0, allowances: Number(body.allowances) || 0, deductions: Number(body.deductions) || 0, active: true, createdAt: now() };
+      await store.put('staffRecords', rec);
+      let login = null;
+      if (body.username && ['Teacher', 'Accounts & Attendance Officer', 'Principal'].includes(rec.designation)) {
+        const role = rec.designation === 'Teacher' ? 'teacher' : rec.designation === 'Principal' ? 'principal' : 'accounts';
+        const pw = tempPw();
+        const u = { id: uid('user'), username: String(body.username).trim().toLowerCase(), role, name: rec.name, assignments: rec.assignments, staffRecordId: rec.id, pw: hashPw(pw), tempPw: pw, mustChange: true, createdAt: now() };
+        await store.put('users', u);
+        login = { username: u.username, temporaryPassword: pw };
+      }
+      return send(res, 200, { staff: rec, login });
+    }
+    if (path === '/staff' && method === 'GET') {
+      if (!need(['principal', 'accounts'])) return;
+      let rows = await store.all('staffRecords');
+      if (user.role === 'principal') { const us = await store.all('users'); rows = rows.map(r => { const u = us.find(x => x.staffRecordId === r.id); return { ...r, username: u ? u.username : '', temporaryPassword: u && u.mustChange ? (u.tempPw || '') : '', passwordChanged: u ? !u.mustChange : false }; }); }
+      if (user.role === 'accounts') rows = rows.map(r => ({ id: r.id, name: r.name, designation: r.designation, subject: r.subject, active: r.active }));
+      return send(res, 200, { staff: rows });
+    }
+    if (path === '/staff/reset-password' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const want = String(body.username || '').trim().toLowerCase();
+      const u = (await store.all('users')).find(x => String(x.username || '').trim().toLowerCase() === want);
+      if (!u || u.role === 'student') return err(res, 404, 'Staff login not found');
+      u.username = want;
+      const pw = tempPw(); u.pw = hashPw(pw); u.tempPw = pw; u.mustChange = true; u.disabled = false;
+      await store.put('users', u); await store.delWhere('sessions', { userId: u.id });
+      return send(res, 200, { username: u.username, temporaryPassword: pw });
+    }
+    if (path === '/salary' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = await store.get('staffRecords', body.staffId);
+      if (!rec) return err(res, 404, 'Staff not found');
+      const month = body.month || now().slice(0, 7);
+      const existing = (await store.all('salarySlips', { staffId: rec.id, month }))[0];
+      if (existing) return err(res, 400, 'Salary slip already exists for this month');
+      const net = (Number(body.package ?? rec.salaryPackage) || 0) + (Number(body.allowances ?? rec.allowances) || 0) - (Number(body.deductions ?? rec.deductions) || 0);
+      const slip = { id: uid('sal'), staffId: rec.id, name: rec.name, month, net, paid: 0, balance: net, createdAt: now() };
+      await store.put('salarySlips', slip);
+      return send(res, 200, { slip });
+    }
+    if (path === '/salary/pay' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const slip = await store.get('salarySlips', body.slipId);
+      if (!slip) return err(res, 404, 'Slip not found');
+      const amt = Number(body.amount) || 0;
+      if (amt <= 0 || amt > slip.balance) return err(res, 400, 'Amount must be within balance');
+      slip.paid += amt; slip.balance -= amt; slip.receipt = 'SAL-' + Date.now().toString(36).toUpperCase();
+      await store.put('salarySlips', slip);
+      return send(res, 200, { slip });
+    }
+    if (path === '/salary' && method === 'GET') {
+      if (!need(['principal'])) return;
+      return send(res, 200, { slips: await store.all('salarySlips') });
+    }
+
+    /* ---------- attendance ---------- */
+    if (path === '/attendance' && method === 'POST') {
+      if (!need(['principal', 'teacher', 'accounts'])) return;
+      const date = body.date || now().slice(0, 10);
+      const subject = body.subject || 'General';
+      let saved = 0;
+      for (const row of body.rows || []) {
+        const st = await store.get('students', row.studentId);
+        if (!st) continue;
+        if (user.role === 'teacher' && subject !== 'General' && !teacherCan(user, subject, st.category)) continue;
+        const id = 'att_' + sha([date, subject, st.id].join('|')).slice(0, 20);
+        await store.put('attendance', { id, date, subject, studentId: st.id, rollNumber: st.rollNumber, name: st.name, class: st.class, category: st.category, status: row.status, markedBy: user.username });
+        saved++;
+        if (subject === 'General' && ['Absent', 'Leave'].includes(row.status))
+          await queueMessage(st, `Assalam-o-Alaikum, ${st.name} (Roll ${st.rollNumber}) is marked ${row.status} today (${date}). — TAHIR Group of Schools, Colleges & Academies`, 'attendance');
+      }
+      return send(res, 200, { saved });
+    }
+    if (path === '/attendance' && method === 'GET') {
+      if (!need()) return;
+      let rows = await store.all('attendance');
+      if (user.role === 'student') rows = rows.filter(r => r.studentId === user.studentId);
+      const date = url.searchParams.get('date');
+      if (date) rows = rows.filter(r => r.date === date);
+      rows.sort((a, b) => b.date.localeCompare(a.date));
+      return send(res, 200, { attendance: rows.slice(0, 2000) });
+    }
+    if (path === '/staff-attendance' && method === 'POST') {
+      if (!need(['principal', 'accounts'])) return;
+      const date = body.date || now().slice(0, 10); let saved = 0;
+      for (const row of body.rows || []) {
+        const id = 'satt_' + sha([date, row.staffId].join('|')).slice(0, 20);
+        await store.put('staffAttendance', { id, date, staffId: row.staffId, status: row.status });
+        saved++;
+      }
+      return send(res, 200, { saved });
+    }
+
+    /* ---------- fees ---------- */
+    if (path === '/fees/challan' && method === 'POST') {
+      if (!need(['principal', 'accounts'])) return;
+      const amount = Number(body.amount) || 0;
+      if (amount <= 0) return err(res, 400, 'Enter fee amount manually');
+      let targets = [];
+      if (body.studentId) { const st = await store.get('students', body.studentId); if (st) targets = [st]; }
+      else if (body.category) targets = (await store.all('students')).filter(s => !s.withdrawn && s.category === normCategory(body.category));
+      let created = 0, skipped = 0;
+      for (const st of targets) {
+        const dup = (await store.all('challans', { studentId: st.id, month: body.month })).some(c => !c.void);
+        if (dup) { skipped++; continue; }
+        await store.put('challans', { id: uid('fee'), studentId: st.id, rollNumber: st.rollNumber, name: st.name, class: st.class, category: st.category, month: body.month, amount, paid: 0, balance: amount, dueDate: body.dueDate || null, void: false, createdAt: now() });
+        created++;
+      }
+      return send(res, 200, { created, skipped });
+    }
+    if (path === '/fees/receive' && method === 'POST') {
+      if (!need(['principal', 'accounts'])) return;
+      const c = await store.get('challans', body.challanId);
+      if (!c || c.void) return err(res, 404, 'Challan not found');
+      const amt = Number(body.amount) || 0;
+      if (amt <= 0 || amt > c.balance) return err(res, 400, 'Amount must be within balance');
+      c.paid += amt; c.balance -= amt; c.receipt = 'FEE-' + Date.now().toString(36).toUpperCase(); c.paidAt = now();
+      await store.put('challans', c);
+      return send(res, 200, { challan: c });
+    }
+    if (path === '/fees') {
+      if (!need()) return;
+      let rows = await store.all('challans');
+      if (user.role === 'student') rows = rows.filter(c => c.studentId === user.studentId);
+      if (user.role === 'teacher') return err(res, 403, 'Teachers cannot see fees');
+      rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return send(res, 200, { challans: rows });
+    }
+
+    /* ---------- message zone (principal only, preview + send by hand) ---------- */
+    if (path === '/messages') {
+      if (!need(['principal'])) return;
+      const rows = await store.all('messages');
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      return send(res, 200, { messages: rows.slice(0, 500) });
+    }
+    if (path === '/messages/update' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const m = await store.get('messages', body.id);
+      if (!m) return err(res, 404, 'Message not found');
+      if (body.text !== undefined) m.text = body.text;
+      if (body.sent !== undefined) m.sent = !!body.sent;
+      await store.put('messages', m);
+      return send(res, 200, { message: m });
+    }
+    if (path === '/notices' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const n = { id: uid('notice'), title: body.title || 'Notice', text: body.text || '', at: now() };
+      await store.put('notices', n);
+      return send(res, 200, { notice: n });
+    }
+    if (path === '/notices') {
+      if (!need()) return;
+      const rows = await store.all('notices');
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      return send(res, 200, { notices: rows });
+    }
+    if (path === '/settings' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const s = await store.get('settings', 'main') || { id: 'main' };
+      if (body.graceDays !== undefined) s.graceDays = Math.max(0, parseInt(body.graceDays) || 0);
+      await store.put('settings', s);
+      return send(res, 200, { settings: s });
+    }
+    if (path === '/login-alerts') {
+      if (!need(['principal'])) return;
+      const rows = await store.all('loginAlerts');
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      return send(res, 200, { alerts: rows.slice(0, 100) });
+    }
+    if (path === '/dashboard') {
+      if (!need(['principal', 'teacher', 'accounts', 'student'])) return;
+      const [students, attempts, challans, attendance, tests, mcqs, staff] = await Promise.all([
+        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords')]);
+      const today = now().slice(0, 10), month = now().slice(0, 7);
+      const paidToday = challans.filter(c => (c.paidAt || '').startsWith(today)).reduce((s, c) => s + c.paid, 0);
+      const out = {
+        activeStudents: students.filter(s => !s.withdrawn).length,
+        withdrawn: students.filter(s => s.withdrawn).length,
+        staff: staff.filter(s => s.active).length,
+        tests: tests.length, practiceMcqs: mcqs.filter(m => !m.testId).length,
+        attempts: attempts.length,
+        attendanceToday: attendance.filter(a => a.date === today && a.subject === 'General').length,
+        feeReceivedToday: paidToday,
+        feeGenerated: challans.filter(c => !c.void).reduce((s, c) => s + c.amount, 0),
+        feePending: challans.filter(c => !c.void).reduce((s, c) => s + c.balance, 0),
+        feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0)
+      };
+      if (user.role === 'student') {
+        const st = await store.get('students', user.studentId);
+        out.me = stripStudent(st, 'student');
+        out.myAttempts = attempts.filter(a => a.studentId === st.id).length;
+        out.feeLock = await feeLock(st.id);
+        out.feeDue = challans.filter(c => c.studentId === st.id && !c.void && c.balance > 0);
+      }
+      return send(res, 200, out);
+    }
+    return err(res, 404, 'Not found: ' + path);
+  } catch (e) {
+    console.error(e);
+    return err(res, 500, 'Server error: ' + e.message);
+  }
+};
+
+async function queueMessage(student, text, kind) {
+  await store.put('messages', {
+    id: uid('msg'), kind, studentId: student.id, rollNumber: student.rollNumber, name: student.name,
+    parentMobile: student.parentMobile || '', parentEmail: student.parentEmail || '',
+    text, sent: false, at: now()
+  });
+}

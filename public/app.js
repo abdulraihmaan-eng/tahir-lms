@@ -1,0 +1,425 @@
+'use strict';
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ME=null, TAB='home';
+const CATS=['MDCAT / NUMS','ECAT — Chemistry (Pre-Engineering)','ECAT — Computer Science (ICS)'];
+const allowedSubjects=()=>ME&&ME.role==='teacher'?[...new Set((ME.assignments||[]).map(a=>a.subject))]:SUBJS;
+const allowedCats=()=>ME&&ME.role==='teacher'?[...new Set((ME.assignments||[]).map(a=>a.category))]:CATS;
+const SUBJS=['Biology','Chemistry','Physics','Mathematics','Computer Science','English','Logical Reasoning'];
+const PAST=[['ECAT 2015','ECAT-2015-UET.pdf'],['ECAT 2016','ECAT-2016-UET.pdf'],['ECAT 2017','ECAT-2017-UET.pdf'],['ECAT 2019','ECAT-2019-UET.pdf'],['MDCAT 2016','MDCAT-2016-UHS.pdf'],['MDCAT 2018','MDCAT-2018-UHS.pdf'],['MDCAT 2019 (no key in file)','MDCAT-2019-UHS.pdf'],['MDCAT 2023','MDCAT-2023-UHS.pdf'],['MDCAT 2024','MDCAT-2024-UHS.pdf'],['MDCAT 2025','MDCAT-2025-UHS.pdf'],['NUMS 2025','NUMS-2025.pdf']];
+async function api(path,opts={}){
+  const r=await fetch('/api'+path,{headers:{'Content-Type':'application/json'},...opts,body:opts.body?JSON.stringify(opts.body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('Error '+r.status));
+  return d;
+}
+const post=(p,b)=>api(p,{method:'POST',body:b||{}});
+function msg(el,text,ok){el.innerHTML=`<p class="${ok?'ok':'err'}">${esc(text)}</p>`;}
+if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+
+async function boot(){
+  try{ ME=(await api('/me')).user; }catch{ ME=null; }
+  $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role)}) <button class="btn alt" onclick="logout()">Logout</button>`:'';
+  if(!ME) return loginView();
+  if(ME.mustChange) return changePwView(true);
+  shell();
+}
+window.logout=async()=>{await post('/logout');ME=null;boot();};
+function loginView(){
+  app.innerHTML=`<div class="card" style="max-width:440px;margin:30px auto">
+  <h2>Login</h2><p class="muted">Student username = roll number (4 numbers). Teacher / Accounts / Principal use their username.</p>
+  <label>Username</label><input id="u" autocomplete="username">
+  <label>Password</label><input id="p" type="password" autocomplete="current-password">
+  <button class="btn" onclick="doLogin()">Login</button><div id="m"></div>
+  <details><summary>First time? Create Principal (one time)</summary>
+  <label>Setup secret (from Vercel env)</label><input id="ss" type="password">
+  <label>Principal username</label><input id="su"><label>Password</label><input id="sp" type="password">
+  <button class="btn alt" onclick="doSetup()">Create Principal</button></details></div>`;
+}
+window.doLogin=async()=>{try{ME=(await post('/login',{username:$('#u').value,password:$('#p').value})).user;boot();}catch(e){msg($('#m'),e.message);}};
+window.doSetup=async()=>{try{ME=(await post('/setup',{secret:$('#ss').value,username:$('#su').value,password:$('#sp').value,name:'Principal'})).user;boot();}catch(e){msg($('#m'),e.message);}};
+function changePwView(first){
+  app.innerHTML=`<div class="card" style="max-width:440px;margin:30px auto"><h2>${first?'Set your own password':'Change password'}</h2>
+  <label>Current / temporary password</label><input id="cp" type="password">
+  <label>New password (min 6)</label><input id="np" type="password">
+  <button class="btn" onclick="doChangePw()">Save</button><div id="m"></div></div>`;
+}
+window.doChangePw=async()=>{try{await post('/change-password',{current:$('#cp').value,next:$('#np').value});ME.mustChange=false;boot();}catch(e){msg($('#m'),e.message);}};
+
+const TABS={
+ principal:[['home','🏠','Overview'],['students','🎓','Students'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff & Salary'],['messages','💬','Message Zone'],['past','📄','Past Papers'],['notices','📢','Notices']],
+ teacher:[['home','🏠','Overview'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['past','📄','Past Papers'],['notices','📢','Notices']],
+ accounts:[['home','🏠','Overview'],['students','🎓','Students'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff'],['past','📄','Past Papers'],['notices','📢','Notices']],
+ student:[['home','🏠','Home'],['scheduled','⏱️','Scheduled Test'],['practice','📚','Practice Test'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fee'],['past','📄','Past Papers'],['notices','📢','Notices']]
+};
+function shell(){
+  const tabs=TABS[ME.role]||TABS.student;
+  if(!tabs.some(t=>t[0]===TAB))TAB='home';
+  app.innerHTML=`<div class="layout"><nav class="tabs">${tabs.map(t=>`<button class="${TAB===t[0]?'on':''}" onclick="go('${t[0]}')">${t[1]} <span>${t[2]}</span></button>`).join('')}</nav><section id="view"></section></div>`;
+  VIEWS[TAB]($('#view'));
+}
+window.go=t=>{TAB=t;shell();};
+const VIEWS={};
+VIEWS.home=async v=>{
+  const d=await api('/dashboard'); const n=await api('/notices');
+  let h=`<div class="card"><h2>${esc(ME.name||ME.username)}</h2>
+  ${ME.photo?`<img src="${ME.photo}" style="width:120px;height:120px;object-fit:cover;border-radius:50%">`:'<p class="muted">No profile picture</p>'}
+  <h3>Profile Picture</h3><input id="profilePhoto" type="file" accept="image/*">
+  <button class="btn" onclick="uploadProfilePhoto()">Upload Picture</button>
+  ${ME.photo?'<button class="btn alt" onclick="removeProfilePhoto()">Remove</button>':''}<div id="pm"></div></div>`;
+  if(ME.role==='student'){
+    if(d.feeLock&&d.feeLock.locked)h+=`<div class="alert">⚠️ ${esc(d.feeLock.reason)}</div>`;
+    if(d.feeDue&&d.feeDue.length)h+=`<div class="alert">Fee due: ${d.feeDue.map(c=>esc(c.month)+' Rs '+c.balance).join(', ')}</div>`;
+    h+=`<div class="card"><h2>${esc(d.me.name)}</h2><p>Roll ${esc(d.me.rollNumber)} · ${esc(d.me.class)} · ${esc(d.me.category)}</p>
+    <h3>Parent email</h3><p class="muted">Write parent email twice. It goes to Principal only.</p>
+    <div class="row"><input id="pe1" placeholder="Parent email"><input id="pe2" placeholder="Write again"></div>
+    <button class="btn" onclick="saveParentEmail()">Save parent email</button><div id="m"></div></div>`;
+  }else{
+    const cards=[['Active Students',d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
+    h+=`<div class="card"><h2>${esc(ME.role)} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
+    if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
+      <li>Students tab → Bulk Import Students (101 students file)</li>
+      <li>MCQs tab → Bulk Import Practice Bank files</li>
+      <li>Staff tab → create Teacher / Accounts logins</li>
+      <li>Fees tab → create challans (manual amount + due date)</li></ol>
+      <label>Practice fee-lock grace days after due date</label><input id="grace" type="number" value="3" style="max-width:120px">
+      <button class="btn alt" onclick="saveGrace()">Save grace days</button><div id="m"></div></div>`;
+  }
+  h+=`<div class="card"><h3>Notices</h3>${n.notices.map(x=>`<p><b>${esc(x.title)}</b> — ${esc(x.text)}</p>`).join('')||'<p class="muted">No notices</p>'}</div>`;
+  v.innerHTML=h;
+};
+window.uploadProfilePhoto=async()=>{
+  const f=$('#profilePhoto').files[0]; if(!f)return msg($('#pm'),'Choose a picture first');
+  const img=new Image(); img.src=URL.createObjectURL(f); await img.decode();
+  const c=document.createElement('canvas'); const side=Math.min(img.width,img.height); c.width=c.height=400;
+  c.getContext('2d').drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,400,400);
+  try{await post('/photo',{photo:c.toDataURL('image/jpeg',0.85)});ME.photo=c.toDataURL('image/jpeg',0.85);shell();}catch(e){msg($('#pm'),e.message);}
+};
+window.removeProfilePhoto=async()=>{await post('/photo',{photo:null});ME.photo=null;shell();};
+window.saveParentEmail=async()=>{try{await post('/parent-email',{email:$('#pe1').value,confirm:$('#pe2').value});msg($('#m'),'Saved. Thank you.',true);}catch(e){msg($('#m'),e.message);}};
+window.saveGrace=async()=>{try{await post('/settings',{graceDays:$('#grace').value});msg($('#m'),'Saved',true);}catch(e){msg($('#m'),e.message);}};
+VIEWS.past=v=>{v.innerHTML=`<div class="card"><h2>Past Papers — download</h2><p class="muted">Previous years MDCAT / ECAT / NUMS papers.</p>
+<table>${PAST.map(p=>`<tr><td>${p[0]}</td><td><a href="/past-papers/${p[1]}" download>Download PDF</a></td></tr>`).join('')}</table></div>`;};
+VIEWS.notices=async v=>{
+  const n=await api('/notices');
+  v.innerHTML=`<div class="card"><h2>Notices</h2>${n.notices.map(x=>`<p><b>${esc(x.title)}</b><br>${esc(x.text)}<br><span class="muted">${esc(x.at.slice(0,10))}</span></p>`).join('')||'No notices'}
+  ${ME.role==='principal'?`<h3>New notice</h3><input id="nt" placeholder="Title"><textarea id="nx" placeholder="Text"></textarea><button class="btn" onclick="addNotice()">Publish notice</button><div id="m"></div>`:''}</div>`;
+};
+window.addNotice=async()=>{try{await post('/notices',{title:$('#nt').value,text:$('#nx').value});shell();}catch(e){msg($('#m'),e.message);}};
+
+/* ---------- students / staff / fees / attendance / messages ---------- */
+async function readJsonFile(input){
+  const f=input.files[0]; if(!f)throw new Error('Choose a file first');
+  const text=await f.text(); const d=JSON.parse(text);
+  return Array.isArray(d)?d:(d.students||d.mcqs||d.questions||[]);
+}
+VIEWS.students=async v=>{
+  const d=await api('/students');
+  v.innerHTML=`<div class="card"><h2>Students (${d.students.length})</h2>
+  ${ME.role==='principal'?`<h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
+  <input type="file" id="impFile" accept=".json"><button class="btn" onclick="importStudents()">Import students</button>
+  <button class="btn alt" onclick="exportStudents()">Export backup JSON</button><div id="m"></div>`:''}
+  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th>${ME.role==='principal'?'<th>Parent mobile (principal only)</th><th>Actions</th>':''}</tr>
+  ${d.students.map(s=>`<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}${s.withdrawn?' <b class="err">Withdrawn</b>':''}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td>
+  ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
+    <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
+    <button class="btn alt" onclick="toggleWithdraw('${s.id}',${!s.withdrawn})">${s.withdrawn?'Reactivate':'Withdraw'}</button>
+    <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`).join('')}
+  </table></div></div>`;
+};
+window.importStudents=async()=>{try{const rows=await readJsonFile($('#impFile'));const r=await post('/import/students',{students:rows});
+  $('#m').innerHTML=`<p class="ok">Added ${r.added}, updated ${r.updated}. ${esc(r.note)}</p>`+
+  (r.issued.length?`<table><tr><th>Roll</th><th>Name</th><th>Temporary password</th></tr>${r.issued.map(x=>`<tr><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td><b>${x.temporaryPassword}</b></td></tr>`).join('')}</table>`:'');
+}catch(e){msg($('#m'),e.message);}};
+window.exportStudents=async()=>{const d=await api('/export/students');download('tahir-students-backup.json',JSON.stringify(d,null,2),'application/json');};
+window.resetStudentPw=async id=>{const r=await post('/students/reset-password',{studentId:id});alert('Username '+r.username+'\nTemporary password: '+r.temporaryPassword);};
+window.toggleWithdraw=async(id,w)=>{await post('/students/update',{id,withdrawn:w});shell();};
+window.toggleOverride=async(id,o)=>{await post('/students/update',{id,practiceOverride:o});shell();};
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();}
+
+VIEWS.staff=async v=>{
+  const d=await api('/staff'); let slips=[];
+  if(ME.role==='principal'){try{slips=(await api('/salary')).slips;}catch{}}
+  v.innerHTML=`<div class="card"><h2>Staff</h2>
+  ${ME.role==='principal'?`<h3>Add staff / teacher login</h3><div class="row">
+    <input id="stName" placeholder="Name"><select id="stDes"><option>Teacher</option><option>Accounts & Attendance Officer</option><option>Principal</option><option>Guard</option><option>Aya</option><option>Office Staff</option><option>Peon</option><option>Driver</option><option>Other</option></select>
+    <input id="stUser" placeholder="Username (for login)"></div>
+    <div class="row"><select id="stSubj"><option value="">Subject</option>${SUBJS.map(s=>`<option>${s}</option>`).join('')}</select>
+    <select id="stCat" multiple size="3">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
+    <input id="stSal" type="number" placeholder="Monthly salary package"></div>
+    <p class="muted">Teacher: select subject + categories (Ctrl/tap for two or more, e.g. Chemistry MDCAT/NUMS + ECAT Chemistry).</p>
+    <button class="btn" onclick="addStaff()">Add staff</button><div id="m"></div>`:''}
+  <table><tr><th>Name</th><th>Designation</th><th>Subject</th>${ME.role==='principal'?'<th>Username</th><th>Temporary Password</th><th>Login</th><th>Salary</th><th>Slip</th>':''}</tr>
+  ${d.staff.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.designation)}</td><td>${esc(s.subject||'')}</td>
+  ${ME.role==='principal'?`<td>${esc(s.username||'No login')}</td><td>${s.temporaryPassword?esc(s.temporaryPassword):(s.passwordChanged?'Changed by user':'Reset to get new')}</td><td>${s.username?`<button class="btn alt" onclick="resetStaffPw('${esc(s.username)}')">Reset password</button>`:''}</td><td>Rs ${s.salaryPackage||0}</td><td><button class="btn alt" onclick="makeSlip('${s.id}')">Generate slip</button></td>`:''}</tr>`).join('')}</table></div>
+  ${ME.role==='principal'?`<div class="card"><h3>Salary slips</h3><table><tr><th>Name</th><th>Month</th><th>Net</th><th>Paid</th><th>Balance</th><th></th></tr>
+  ${slips.map(s=>`<tr><td>${esc(s.name)}</td><td>${s.month}</td><td>${s.net}</td><td>${s.paid}</td><td>${s.balance}</td><td>${s.balance?`<button class="btn alt" onclick="paySlip('${s.id}',${s.balance})">Pay</button>`:esc(s.receipt||'Paid')}</td></tr>`).join('')}</table></div>`:''}`;
+};
+window.addStaff=async()=>{try{
+  const cats=[...$('#stCat').selectedOptions].map(o=>o.value), subj=$('#stSubj').value;
+  const r=await post('/staff',{name:$('#stName').value,designation:$('#stDes').value,username:$('#stUser').value,subject:subj,
+    assignments:subj?cats.map(c=>({subject:subj,category:c})):[],categories:cats,salaryPackage:$('#stSal').value});
+  $('#m').innerHTML=`<p class="ok">Added.${r.login?` Login <b>${esc(r.login.username)}</b> temporary password <b>${r.login.temporaryPassword}</b> (shown once)`:''}</p>`;
+}catch(e){msg($('#m'),e.message);}};
+window.resetStaffPw=async username=>{try{const r=await post('/staff/reset-password',{username});alert('Username: '+r.username+'\nNew temporary password: '+r.temporaryPassword);shell();}catch(e){alert(e.message);}};
+window.makeSlip=async id=>{try{await post('/salary',{staffId:id,month:new Date().toISOString().slice(0,7)});shell();}catch(e){alert(e.message);}};
+window.paySlip=async(id,bal)=>{const amt=prompt('Pay amount (balance Rs '+bal+')',bal);if(amt){await post('/salary/pay',{slipId:id,amount:Number(amt)});shell();}};
+
+VIEWS.fees=async v=>{
+  const d=await api('/fees');
+  v.innerHTML=`<div class="card"><h2>${ME.role==='student'?'My Fee':'Fees'}</h2>
+  ${ME.role!=='student'?`<h3>Create challans (whole category)</h3><div class="row">
+    <select id="fCat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
+    <input id="fMonth" placeholder="Month e.g. 2027-01" value="${new Date().toISOString().slice(0,7)}">
+    <input id="fAmt" type="number" placeholder="Amount (manual)"><input id="fDue" type="date"></div>
+    <button class="btn" onclick="makeChallans()">Create challans</button><div id="m"></div>`:''}
+  <table><tr><th>Roll</th><th>Name</th><th>Month</th><th>Amount</th><th>Paid</th><th>Balance</th><th>Due</th><th></th></tr>
+  ${d.challans.map(c=>`<tr><td>${esc(c.rollNumber)}</td><td>${esc(c.name)}</td><td>${esc(c.month)}</td><td>${c.amount}</td><td>${c.paid}</td><td><b>${c.balance}</b></td><td>${esc(c.dueDate||'')}</td>
+  <td>${ME.role!=='student'&&c.balance?`<button class="btn alt" onclick="receiveFee('${c.id}',${c.balance})">Receive</button>`:esc(c.receipt||'')}</td></tr>`).join('')}</table></div>`;
+};
+window.makeChallans=async()=>{try{const r=await post('/fees/challan',{category:$('#fCat').value,month:$('#fMonth').value,amount:Number($('#fAmt').value),dueDate:$('#fDue').value});
+  msg($('#m'),`Created ${r.created}, skipped ${r.skipped}`,true);setTimeout(shell,800);}catch(e){msg($('#m'),e.message);}};
+window.receiveFee=async(id,bal)=>{const amt=prompt('Receive amount (balance Rs '+bal+')',bal);if(amt){await post('/fees/receive',{challanId:id,amount:Number(amt)});shell();}};
+
+VIEWS.attendance=async v=>{
+  if(ME.role==='student'){
+    const d=await api('/attendance');
+    v.innerHTML=`<div class="card"><h2>My Attendance</h2><table><tr><th>Date</th><th>Subject</th><th>Status</th></tr>
+    ${d.attendance.map(a=>`<tr><td>${a.date}</td><td>${esc(a.subject)}</td><td>${esc(a.status)}</td></tr>`).join('')}</table></div>`;return;
+  }
+  const s=await api('/students');
+  v.innerHTML=`<div class="card"><h2>Mark Attendance</h2><div class="row">
+    <input id="aDate" type="date" value="${new Date().toISOString().slice(0,10)}">
+    <select id="aSubj"><option>General</option>${allowedSubjects().map(x=>`<option>${x}</option>`).join('')}</select>
+    <select id="aCat"><option value="">All categories</option>${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+    <button class="btn alt" onclick="shell()">Show</button><div id="list"></div></div>`;
+  const cat=new URLSearchParams(location.search).get('cat');
+  const rows=s.students.filter(x=>!x.withdrawn);
+  $('#list').innerHTML=`<table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th></tr>
+  ${rows.map(x=>`<tr data-cat="${esc(x.category)}"><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td>${esc(x.class)}</td><td>${esc(x.category)}</td>
+  <td><select id="att_${x.id}"><option>Present</option><option>Absent</option><option>Leave</option></select></td></tr>`).join('')}</table>
+  <button class="btn" onclick="saveAttendance()">Save attendance</button><div id="m"></div>`;
+  $('#aCat').onchange=e=>{document.querySelectorAll('#list tr[data-cat]').forEach(tr=>tr.style.display=!e.target.value||tr.dataset.cat===e.target.value?'':'none');};
+};
+window.saveAttendance=async()=>{
+  const rows=[...document.querySelectorAll('[id^="att_"]')].filter(el=>el.closest('tr').style.display!=='none')
+    .map(el=>({studentId:el.id.slice(4),status:el.value}));
+  try{const r=await post('/attendance',{date:$('#aDate').value,subject:$('#aSubj').value,rows});msg($('#m'),'Saved '+r.saved,true);}catch(e){msg($('#m'),e.message);}
+};
+
+VIEWS.messages=async v=>{
+  const d=await api('/messages');
+  v.innerHTML=`<div class="card"><h2>Message Zone (Principal only)</h2>
+  <p class="muted">Preview, then send yourself on WhatsApp/Gmail. Nothing is auto-sent.</p>
+  ${d.messages.map(m=>`<div class="card"><b>${esc(m.name)}</b> Roll ${esc(m.rollNumber)} · ${esc(m.kind)} · ${m.sent?'<span class="ok">Sent</span>':'Pending'}
+    <textarea id="msg_${m.id}">${esc(m.text)}</textarea>
+    ${m.parentMobile?`<a class="btn" style="display:inline-block;text-decoration:none" target="_blank" href="https://wa.me/${esc(m.parentMobile.replace(/[^0-9]/g,''))}?text=${encodeURIComponent(m.text)}">Send via WhatsApp</a>`:''}
+    ${m.parentEmail?`<a class="btn alt" style="display:inline-block;text-decoration:none" href="mailto:${esc(m.parentEmail)}?subject=${encodeURIComponent('TAHIR LMS')}&body=${encodeURIComponent(m.text)}">Send via Gmail</a>`:''}
+    <button class="btn alt" onclick="markSent('${m.id}')">Mark as sent</button></div>`).join('')||'<p class="muted">No messages yet. Results and Absent/Leave will appear here.</p>'}</div>`;
+};
+window.markSent=async id=>{await post('/messages/update',{id,text:$('#msg_'+id).value,sent:true});shell();};
+
+/* ---------- MCQs, scheduled, practice, results ---------- */
+VIEWS.mcqs=async v=>{
+  const t=await api('/tests');
+  v.innerHTML=`<div class="card"><h2>Scheduled Test rounds</h2>
+  <div class="row"><select id="tCat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
+  <input id="tRound" placeholder="Round e.g. R:1"><input id="tOpen" type="datetime-local"><input id="tClose" type="datetime-local"></div>
+  <button class="btn" onclick="createTest()">Create Scheduled Test</button><div id="m"></div>
+  <table><tr><th>Test</th><th>MCQs</th><th>Open</th><th>Close</th><th>Add MCQs</th></tr>
+  ${t.tests.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.mcqCount}</td><td>${esc((x.opensAt||'').slice(0,16))}</td><td>${esc((x.closesAt||'').slice(0,16))}</td>
+  <td><button class="btn" onclick="viewPaper('${x.id}')">View Paper MCQs</button> <button class="btn alt" onclick="dbSelect('${x.id}','${esc(x.category)}')">Select from Database</button>
+      <button class="btn alt" onclick="manualMcq('${x.id}')">Add Manual MCQ</button></td></tr>`).join('')}</table></div>
+  ${ME.role==='principal'?`<div class="card"><h2>Practice Bank — Bulk Import</h2>
+  <p class="muted">Upload each subject JSON file (Biology, Chemistry, Physics, Mathematics, Computer Science, Logical Reasoning, English). Large files import in parts automatically.</p>
+  <input type="file" id="mcqFile" accept=".json" multiple><button class="btn" onclick="importMcqs()">Import Practice MCQs</button><div id="m2"></div></div>`:''}
+  <div id="work"></div>`;
+};
+window.viewPaper=async id=>{
+  const d=await api('/tests/mcqs?testId='+encodeURIComponent(id));
+  const counts={}; d.mcqs.forEach(m=>counts[m.subject]=(counts[m.subject]||0)+1);
+  $('#work').innerHTML=`<div class="card"><h3>${esc(d.test.name)} — ${d.total} MCQs in paper</h3>
+  <p><b>Subject-wise:</b> ${Object.entries(counts).map(([k,v])=>esc(k)+': '+v).join(' · ')||'No MCQs yet'}</p>
+  ${d.mcqs.map((m,i)=>`<div class="card"><b>Q${i+1}. ${esc(m.subject)} · ${esc(m.chapter)} · ${esc(m.topic)}</b>
+  <p>${esc(m.question)}</p><p>A) ${esc(m.options.A)}<br>B) ${esc(m.options.B)}<br>C) ${esc(m.options.C)}<br>D) ${esc(m.options.D)}</p>
+  <p class="ok"><b>Correct: ${esc(m.correctAnswer)}</b> · Timer ${m.timerSeconds}s</p>
+  <button class="btn alt" onclick="removePaperMcq('${m.id}','${id}')">Remove from paper</button></div>`).join('')||'<p>No MCQs added yet.</p>'}</div>`;
+  $('#work').scrollIntoView();
+};
+window.removePaperMcq=async(mcqId,testId)=>{if(confirm('Remove this MCQ from paper?')){await post('/tests/remove-mcq',{mcqId});viewPaper(testId);}};
+window.createTest=async()=>{try{await post('/tests',{category:$('#tCat').value,round:$('#tRound').value||'R:1',opensAt:$('#tOpen').value||null,closesAt:$('#tClose').value||null});shell();}catch(e){msg($('#m'),e.message);}};
+window.importMcqs=async()=>{
+  const files=[...$('#mcqFile').files]; if(!files.length)return msg($('#m2'),'Choose files first');
+  let total=0;
+  for(const f of files){
+    const rows=JSON.parse(await f.text()); const list=Array.isArray(rows)?rows:(rows.mcqs||[]);
+    for(let i=0;i<list.length;i+=400){
+      const r=await post('/import/mcqs',{mcqs:list.slice(i,i+400)}); total+=r.imported;
+      $('#m2').innerHTML=`<p class="muted">Importing ${esc(f.name)}… ${Math.min(i+400,list.length)}/${list.length}</p>`;
+    }
+  }
+  msg($('#m2'),'Imported '+total+' MCQs',true);
+};
+window.manualMcq=testId=>{
+  $('#work').innerHTML=`<div class="card"><h3>Add Manual MCQ</h3><div class="row">
+  <select id="qSubj" onchange="loadChapters('q')"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select>
+  <select id="qCat">${allowedCats().map(c=>`<option>${c}</option>`).join('')}</select>
+  <select id="qChap" onchange="loadTopics('q')"><option value="">Select Chapter</option></select><select id="qTopic"><option value="">Select Topic</option></select></div>
+  <textarea id="qText" placeholder="Question (equations between $ signs, e.g. $E=mc^{2}$)"></textarea>
+  <div class="row"><input id="qA" placeholder="Option A"><input id="qB" placeholder="Option B"><input id="qC" placeholder="Option C"><input id="qD" placeholder="Option D"></div>
+  <div class="row"><select id="qAns"><option>A</option><option>B</option><option>C</option><option>D</option></select>
+  <input id="qTimer" type="number" placeholder="Timer seconds (60 / Maths Physics 120)"></div>
+  <input id="qHint" placeholder="Hint"><textarea id="qExp" placeholder="Explanation"></textarea>
+  <button class="btn" onclick="saveManualMcq('${testId||''}')">Save MCQ</button><div id="m3"></div></div>`;
+  $('#work').scrollIntoView();
+};
+window._trees={};
+window.loadChapters=async pre=>{
+  const subj=$('#'+pre+'Subj').value, chap=$('#'+pre+'Chap'), topic=$('#'+pre+'Topic');
+  chap.innerHTML='<option value="">Select Chapter</option>'; topic.innerHTML='<option value="">Select Topic</option>';
+  if(!subj)return;
+  if(!window._trees[subj]){const d=await api('/practice/meta?subject='+encodeURIComponent(subj));window._trees[subj]=d.tree[subj]||{};}
+  chap.innerHTML=(pre==='d'?'':'<option value="">Select Chapter</option>')+Object.keys(window._trees[subj]).map(c=>`<option>${esc(c)}</option>`).join('');
+};
+window.loadTopics=pre=>{
+  const subj=$('#'+pre+'Subj').value, topic=$('#'+pre+'Topic');
+  const chs=pre==='d'?[...$('#dChap').selectedOptions].map(o=>o.value):[$('#'+pre+'Chap').value];
+  const topics={}; chs.forEach(ch=>Object.assign(topics,(window._trees[subj]||{})[ch]||{}));
+  topic.innerHTML=(pre==='d'?'':'<option value="">Select Topic</option>')+Object.keys(topics).map(t=>`<option>${esc(t)}</option>`).join('');
+};
+window.saveManualMcq=async testId=>{try{
+  await post('/mcqs',{testId:testId||null,subject:$('#qSubj').value,category:$('#qCat').value,chapter:$('#qChap').value,topic:$('#qTopic').value,
+    question:$('#qText').value,optionA:$('#qA').value,optionB:$('#qB').value,optionC:$('#qC').value,optionD:$('#qD').value,
+    correctAnswer:$('#qAns').value,timerSeconds:$('#qTimer').value,hint:$('#qHint').value,explanation:$('#qExp').value});
+  msg($('#m3'),'MCQ saved',true);setTimeout(shell,700);
+}catch(e){msg($('#m3'),e.message);}};
+window.dbSelect=async(testId,category)=>{
+  $('#work').innerHTML=`<div class="card"><h3>Select from Database → Scheduled Test</h3><div class="row">
+  <select id="dSubj" onchange="loadChapters('d')"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select>
+  <select id="dChap" multiple size="6" onchange="loadTopics('d')"></select><select id="dTopic" multiple size="6"></select>
+  <input id="dQ" placeholder="Search question"><select id="dLimit"><option>50</option><option>100</option><option selected>200</option><option>500</option></select></div>
+  <button class="btn" onclick="dbSearch('${testId}','${esc(category)}')">Search</button><div id="dList"></div></div>`;
+  $('#work').scrollIntoView(); dbSearch(testId,category);
+};
+window.dbSearch=async(testId,category)=>{
+  const d=await api(`/mcqs/search?category=${encodeURIComponent(category)}&subject=${encodeURIComponent($('#dSubj').value)}&chapter=${encodeURIComponent([...$('#dChap').selectedOptions].map(o=>o.value).join('||'))}&topic=${encodeURIComponent([...$('#dTopic').selectedOptions].map(o=>o.value).join('||'))}&q=${encodeURIComponent($('#dQ').value)}&limit=${$('#dLimit').value}`);
+  $('#dList').innerHTML=`<p class="muted">${d.total} MCQs found (showing ${d.mcqs.length}). Tick and copy. <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=true)">Select all shown</button></p>
+  ${d.mcqs.map(m=>`<label style="display:block;font-weight:400"><input type="checkbox" class="dbpick" value="${m.id}" style="width:auto">
+   <b>${esc(m.subject)}</b> · ${esc(m.chapter)} · ${esc(m.topic)}<br>${esc(m.question)}</label>`).join('')}
+  <button class="btn" onclick="dbCopy('${testId}')">Copy ticked MCQs into test</button><div id="m4"></div>`;
+};
+window.dbCopy=async testId=>{
+  const ids=[...document.querySelectorAll('.dbpick:checked')].map(x=>x.value);
+  try{const r=await post('/tests/copy-mcqs',{testId,mcqIds:ids});msg($('#m4'),`Copied ${r.copied}, skipped ${r.skipped}`,true);setTimeout(shell,900);}
+  catch(e){msg($('#m4'),e.message);}
+};
+
+VIEWS.scheduled=async v=>{
+  const t=await api('/tests');
+  v.innerHTML=`<div class="card"><h2>Scheduled Test</h2>
+  ${t.tests.map(x=>`<p><b>${esc(x.name)}</b> · ${x.mcqCount} MCQs ${x.attempted?'· <span class="ok">Attempted</span>':''}
+  ${!x.attempted&&x.mcqCount?`<button class="btn" onclick="startScheduled('${x.id}')">Attempt Test</button>`:''}</p>`).join('')||'<p class="muted">No scheduled test yet.</p>'}
+  <div id="m"></div></div><div id="run"></div>`;
+};
+window.startScheduled=async id=>{
+  try{const d=await post('/tests/start',{testId:id});
+    $('#run').innerHTML=`<div class="card"><p dir="rtl" style="text-align:right;font-size:18px">${esc(d.instructionsUrdu)}</p>
+    <label><input type="checkbox" id="agree" style="width:auto"> I have read the instructions / میں نے ہدایات پڑھ لی ہیں</label><br>
+    <button class="btn" id="beginBtn" disabled>Start Test</button></div>`;
+    $('#agree').onchange=e=>$('#beginBtn').disabled=!e.target.checked;
+    $('#beginBtn').onclick=()=>runTest(d.mcqs,d.student,answers=>post('/tests/submit',{testId:id,answers}),true);
+  }catch(e){msg($('#m'),e.message);}
+};
+VIEWS.practice=async v=>{
+  const meta=await api('/practice/meta?subject=__none__');
+  if(meta.feeLock.locked){v.innerHTML=`<div class="alert">⚠️ ${esc(meta.feeLock.reason)}</div>`;return;}
+  const subjects=['Biology','Chemistry','Physics','Mathematics','Computer Science','English','Logical Reasoning'];
+  v.innerHTML=`<div class="card"><h2>Practice Test</h2><p class="muted">${meta.total} MCQs in your category. Select subjects, chapters and topics you have prepared. Max 3 attempts per set. Practice cannot be downloaded.</p>
+  <h3>Subjects (one or many — combined paper)</h3><div class="checks">${subjects.map(s=>`<label><input type="checkbox" class="pSubj" value="${esc(s)}" onchange="practiceTree()"> ${esc(s)}</label>`).join('')}</div>
+  <div id="pTree"></div>
+  <label>How many MCQs?</label><input id="pCount" type="number" value="20" min="5" max="200" style="max-width:140px">
+  <button class="btn" onclick="startPractice()">Start Practice</button><div id="m"></div></div><div id="run"></div>`;
+  window._meta=meta;
+};
+window.practiceTree=async()=>{
+  const sel=[...document.querySelectorAll('.pSubj:checked')].map(x=>x.value);
+  for(const s of sel){ if(!window._meta.tree[s]){ const d=await api('/practice/meta?subject='+encodeURIComponent(s)); Object.assign(window._meta.tree,d.tree); } }
+  $('#pTree').innerHTML=sel.map(s=>`<details open><summary>${esc(s)}</summary>
+    ${Object.entries(window._meta.tree[s]).map(([ch,topics])=>`<details><summary><label style="font-weight:700"><input type="checkbox" class="pChap" value="${esc(ch)}" style="width:auto"> ${esc(ch)}</label></summary>
+      <div class="checks">${Object.entries(topics).map(([tp,n])=>`<label><input type="checkbox" class="pTopic" value="${esc(tp)}"> ${esc(tp)} (${n})</label>`).join('')}</div></details>`).join('')}
+  </details>`).join('');
+};
+window.startPractice=async()=>{
+  const subjects=[...document.querySelectorAll('.pSubj:checked')].map(x=>x.value);
+  const chapters=[...document.querySelectorAll('.pChap:checked')].map(x=>x.value);
+  const topics=[...document.querySelectorAll('.pTopic:checked')].map(x=>x.value);
+  if(!subjects.length)return msg($('#m'),'Select at least one subject');
+  try{const d=await post('/practice/start',{subjects,chapters,topics,count:Number($('#pCount').value)});
+    runTest(d.mcqs,d.student,answers=>post('/practice/submit',{sessionId:d.sessionId,answers}),false);
+  }catch(e){msg($('#m'),e.message);}
+};
+/* Timed runner: one MCQ, per-MCQ timer, timeout = unmarked, no back. */
+function runTest(mcqs,student,submit,scheduled){
+  let i=0;const answers={};let timer=null;
+  const run=$('#run')||app;
+  function show(){
+    if(i>=mcqs.length)return finish();
+    const m=mcqs[i];let left=m.timerSeconds||60;
+    run.innerHTML=`<div class="watermark">${esc(student.name)} · Roll ${esc(student.rollNumber)}</div>
+    <div class="card"><div class="row"><div><b>Q${i+1}/${mcqs.length}</b> · ${esc(m.subject)} · ${esc(m.chapter)} · ${esc(m.topic)}</div>
+    <div style="text-align:right" class="timer" id="tm">${left}s</div></div>
+    <h3>${esc(m.question)}</h3>
+    ${['A','B','C','D'].map(k=>`<button class="opt" onclick="pick('${k}')"><b>${k})</b> ${esc(m.options[k])}</button>`).join('')}
+    <button class="btn alt" onclick="pick(null)">Skip (unmarked)</button></div>`;
+    run.scrollIntoView();
+    clearInterval(timer);
+    timer=setInterval(()=>{left--;const el=$('#tm');if(el)el.textContent=left+'s';if(left<=0){clearInterval(timer);i++;show();}},1000);
+    window.pick=k=>{clearInterval(timer);if(k)answers[m.id]=k;i++;show();};
+  }
+  async function finish(){
+    run.innerHTML='<div class="card">Submitting…</div>';
+    try{const d=await submit(answers);showResult(d.attempt,scheduled);}
+    catch(e){run.innerHTML=`<div class="card"><p class="err">${esc(e.message)}</p></div>`;}
+  }
+  show();
+}
+function showResult(a,scheduled){
+  const run=$('#run')||app;
+  run.innerHTML=`<div class="card"><h2>Result: ${a.marks}/${a.total}</h2>
+  <p>Correct ${a.correct} · Wrong ${a.wrong} · Unmarked ${a.unmarked}</p>
+  <p>${Object.entries(a.bySubject||{}).map(([s,x])=>`${esc(s)}: ${x.correct}/${x.total}`).join(' · ')}</p>
+  ${scheduled?`<button class="btn noprint" onclick="printSolved('${a.id}')">Download / Print Solved Paper</button>`:'<p class="muted">Practice review is on screen only — no download.</p>'}
+  ${a.detail.map((d,i)=>`<div class="card ${d.status}"><b>Q${i+1}. ${esc(d.question)}</b><br>
+    Your answer: ${d.given||'Unmarked'} · Correct: ${d.correctAnswer} (${esc(d.options[d.correctAnswer])})<br>
+    ${d.hint?`Hint: ${esc(d.hint)}<br>`:''}${d.explanation?esc(d.explanation):''}</div>`).join('')}
+  ${scheduled?`<div class="card"><h3>Answer Key</h3><p>${a.detail.map((d,i)=>`${i+1}-${d.correctAnswer}`).join(' · ')}</p></div>`:''}
+  </div>`;
+  run.scrollIntoView();
+}
+window.printSolved=async id=>{
+  const d=await api('/attempts/solved?id='+encodeURIComponent(id));const a=d.attempt;
+  const w=window.open('','_blank');
+  w.document.write(`<html><head><title>Solved Paper</title><style>body{font-family:sans-serif}.wrong{background:#fee}.unmarked{background:#ffe}div{padding:8px;border-bottom:1px solid #ccc}</style></head><body>
+  <h2>TAHIR LMS — Solved Paper</h2><p>${esc(a.testName)} · ${esc(a.studentName)} Roll ${esc(a.rollNumber)} · Marks ${a.marks}/${a.total}</p>
+  ${a.detail.map((x,i)=>`<div class="${x.status}"><b>Q${i+1}. ${esc(x.question)}</b><br>A) ${esc(x.options.A)} B) ${esc(x.options.B)} C) ${esc(x.options.C)} D) ${esc(x.options.D)}<br>
+  Your answer: ${x.given||'Unmarked'} · Correct: ${x.correctAnswer}<br>${x.hint?'Hint: '+esc(x.hint)+'<br>':''}${esc(x.explanation||'')}</div>`).join('')}
+  <h3>Answer Key</h3><p>${a.detail.map((x,i)=>`${i+1}-${x.correctAnswer}`).join(' · ')}</p>
+  <script>window.print()<\/script></body></html>`);
+  w.document.close();
+};
+VIEWS.results=async v=>{
+  const d=await api('/attempts');
+  let h=`<div class="card"><h2>${ME.role==='student'?'My Results — full history':'Results'}</h2>
+  <table><tr><th>Test</th><th>Student</th><th>Class</th><th>Marks</th><th>Correct/Wrong/Unmarked</th><th>Date</th><th></th></tr>
+  ${d.attempts.map(a=>`<tr><td>${esc(a.testName)}</td><td>${esc(a.studentName)} (${esc(a.rollNumber)})</td><td>${esc(a.class||'')}</td><td><b>${a.marks}/${a.total}</b></td>
+  <td>${a.correct}/${a.wrong}/${a.unmarked}</td><td>${esc(a.at.slice(0,10))}</td>
+  <td><button class="btn alt" onclick="printSolved('${a.id}')">Solved Paper</button>
+  ${ME.role==='principal'?`<button class="btn warn" onclick="resetAttempt('${a.id}')">Reset attempt</button>`:''}</td></tr>`).join('')}</table></div>`;
+  if(ME.role==='student'){
+    const p=await api('/practice/history');
+    h+=`<div class="card"><h3>Practice history</h3>${p.attempts.map(a=>`<p>${esc(a.at.slice(0,10))} — ${a.marks}/${a.total} (Correct ${a.correct}, Wrong ${a.wrong}, Unmarked ${a.unmarked})</p>`).join('')||'<p class="muted">No practice yet</p>'}</div>`;
+  }
+  v.innerHTML=h;
+};
+window.resetAttempt=async id=>{if(confirm('Remove this attempt so student can attempt again?')){await post('/attempts/reset',{attemptId:id});shell();}};
+boot();

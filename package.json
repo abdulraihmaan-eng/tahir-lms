@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "@neon/config": "^1.20.0",
+    "@neon/env": "^2.2.1",
+    "@netlify/database": "^2.0.6",
+    "pg": "^8.13.1"
+  },
+  "description": "TAHIR LMS — free external LMS for Netlify (or Vercel) + free Postgres (Neon/Supabase)",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "tahir-lms-external",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev-server.js",
+    "import:practice": "node scripts/import-practice.js",
+    "import:students": "node scripts/import-students.js",
+    "test": "node test/smoke.test.js",
+    "test:netlify": "node test/netlify-handler.test.js"
+  },
+  "type": "commonjs",
+  "version": "1.0.0"
+}

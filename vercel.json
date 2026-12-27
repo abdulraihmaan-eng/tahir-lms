@@ -1,0 +1,1 @@
+{"functions":{"api/index.js":{"maxDuration":60}},"headers":[{"headers":[{"key":"Cache-Control","value":"public, max-age=86400"}],"source":"/past-papers/(.*)"},{"headers":[{"key":"X-Content-Type-Options","value":"nosniff"},{"key":"Referrer-Policy","value":"same-origin"}],"source":"/(.*)"}],"rewrites":[{"destination":"/api/index.js","source":"/api/(.*)"}]}
