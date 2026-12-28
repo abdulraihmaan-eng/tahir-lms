@@ -75,7 +75,7 @@ VIEWS.home=async v=>{
     <div class="row"><input id="pe1" placeholder="Parent email"><input id="pe2" placeholder="Write again"></div>
     <button class="btn" onclick="saveParentEmail()">Save parent email</button><div id="m"></div></div>`;
   }else{
-    const cards=[['Active Students',d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
+    const cards=[['Active Students',d.activeStudents],['Students Signed In', d.signedInStudents + ' / ' + d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
     h+=`<div class="card"><h2>${esc(ME.role)} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
     if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
       <li>Students tab → Bulk Import Students (101 students file)</li>
@@ -114,7 +114,7 @@ async function readJsonFile(input){
   return Array.isArray(d)?d:(d.students||d.mcqs||d.questions||[]);
 }
 VIEWS.students=async v=>{
-  const d=await api('/students');
+  const d=await api('/students'); window._students=d.students;
   v.innerHTML=`<div class="card"><h2>Students (${d.students.length})</h2>
   ${ME.role==='principal'?`<h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
   <input type="file" id="impFile" accept=".json"><button class="btn" onclick="importStudents()">Import students</button>
@@ -122,7 +122,7 @@ VIEWS.students=async v=>{
   <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th>${ME.role==='principal'?'<th>Parent mobile (principal only)</th><th>Actions</th>':''}</tr>
   ${d.students.map(s=>`<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}${s.withdrawn?' <b class="err">Withdrawn</b>':''}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td>
   ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
-    <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
+    <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
     <button class="btn alt" onclick="toggleWithdraw('${s.id}',${!s.withdrawn})">${s.withdrawn?'Reactivate':'Withdraw'}</button>
     <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`).join('')}
   </table></div></div>`;
@@ -133,7 +133,7 @@ window.importStudents=async()=>{try{const rows=await readJsonFile($('#impFile'))
 }catch(e){msg($('#m'),e.message);}};
 window.exportStudents=async()=>{const d=await api('/export/students');download('tahir-students-backup.json',JSON.stringify(d,null,2),'application/json');};
 window.resetStudentPw=async id=>{const r=await post('/students/reset-password',{studentId:id});alert('Username '+r.username+'\nTemporary password: '+r.temporaryPassword);};
-window.toggleWithdraw=async(id,w)=>{await post('/students/update',{id,withdrawn:w});shell();};
+window.toggleWithdraw=async(id,w)=>{await post('/students/update',{id,withdrawn:w});shell();}; window.editStudent=async id=>{const s=(window._students||[]).find(x=>x.id===id)||{}; const name=prompt('Name',s.name||''); if(name===null)return; const fatherName=prompt('Father name',s.fatherName||''); if(fatherName===null)return; const cls=prompt('Class',s.class||''); if(cls===null)return; const section=prompt('Section',s.section||''); if(section===null)return; const group=prompt('Group',s.group||''); if(group===null)return; const category=prompt('Category',s.category||''); if(category===null)return; const parentMobile=prompt('Parent mobile',s.parentMobile||''); if(parentMobile===null)return; await post('/students/update',{id,name,fatherName,class:cls,section,group,category,parentMobile}); shell();};
 window.toggleOverride=async(id,o)=>{await post('/students/update',{id,practiceOverride:o});shell();};
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();}
 
