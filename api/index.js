@@ -685,7 +685,8 @@ module.exports = async (req, res) => {
         feeReceivedToday: paidToday,
         feeGenerated: challans.filter(c => !c.void).reduce((s, c) => s + c.amount, 0),
         feePending: challans.filter(c => !c.void).reduce((s, c) => s + c.balance, 0),
-        feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0)
+        feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0),
+    signedInList: users.filter(u=>u.role==='student'&&!u.mustChange).map(u=>({roll:u.username,name:u.name}))
       };
       if (user.role === 'student') {
         const st = await store.get('students', user.studentId);

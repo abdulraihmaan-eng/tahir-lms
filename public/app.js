@@ -77,6 +77,7 @@ VIEWS.home=async v=>{
   }else{
     const cards=[['Active Students',d.activeStudents],['Students Signed In', d.signedInStudents + ' / ' + d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
     h+=`<div class="card"><h2>${esc(ME.role)} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
+  if(d.signedInList)h+='<div class="card"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
     if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
       <li>Students tab → Bulk Import Students (101 students file)</li>
       <li>MCQs tab → Bulk Import Practice Bank files</li>
