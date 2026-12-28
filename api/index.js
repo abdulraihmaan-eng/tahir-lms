@@ -261,7 +261,7 @@ module.exports = async (req, res) => {
         if (body.parentMobile !== undefined) st.parentMobile = body.parentMobile;
         if (body.parentEmail !== undefined) st.parentEmail = body.parentEmail;
         if (body.practiceOverride !== undefined) st.practiceOverride = !!body.practiceOverride;
-        if (body.category) st.category = normCategory(body.category);
+        if (body.category) st.category = normCategory(body.category); if (typeof body.name === 'string') st.name = body.name.trim(); if (typeof body.fatherName === 'string') st.fatherName = body.fatherName.trim(); if (typeof body.class === 'string') st.class = body.class.trim(); if (typeof body.section === 'string') st.section = body.section.trim(); if (typeof body.group === 'string') st.group = body.group.trim();
       }
       await store.put('students', st);
       return send(res, 200, { student: stripStudent(st, user.role) });
@@ -671,12 +671,12 @@ module.exports = async (req, res) => {
     }
     if (path === '/dashboard') {
       if (!need(['principal', 'teacher', 'accounts', 'student'])) return;
-      const [students, attempts, challans, attendance, tests, mcqs, staff] = await Promise.all([
-        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords')]);
+      const [students, attempts, challans, attendance, tests, mcqs, staff, users] = await Promise.all([
+        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords'), store.all('users')]);
       const today = now().slice(0, 10), month = now().slice(0, 7);
       const paidToday = challans.filter(c => (c.paidAt || '').startsWith(today)).reduce((s, c) => s + c.paid, 0);
       const out = {
-        activeStudents: students.filter(s => !s.withdrawn).length,
+        activeStudents: students.filter(s => !s.withdrawn).length, signedInStudents: users.filter(u => u.role === 'student' && !u.mustChange).length, notSignedInStudents: users.filter(u => u.role === 'student' && u.mustChange).length,
         withdrawn: students.filter(s => s.withdrawn).length,
         staff: staff.filter(s => s.active).length,
         tests: tests.length, practiceMcqs: mcqs.filter(m => !m.testId).length,
