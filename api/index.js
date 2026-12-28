@@ -407,7 +407,8 @@ module.exports = async (req, res) => {
       tests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       return send(res, 200, { tests });
     }
-    if (path === '/tests/mcqs') {
+    if (path === '/tests/closes-at' && method === 'POST') { if (!need(['principal'])) return; const closesAt = body.closesAt || null; let updated = 0; for (const t of await store.all('tests')) { if (body.round && t.round !== body.round) continue; await store.put('tests', { ...t, closesAt, status: 'open' }); updated++; } return send(res, 200, { ok: true, updated, closesAt }); }
+  if (path === '/tests/mcqs') {
       if (!need(['principal', 'teacher'])) return;
       const test = await store.get('tests', url.searchParams.get('testId'));
       if (!test) return err(res, 404, 'Test not found');
