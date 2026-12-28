@@ -19,7 +19,7 @@ if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catc
 
 async function boot(){
   try{ ME=(await api('/me')).user; }catch{ ME=null; }
-  $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role)}) <button class="btn alt" onclick="logout()">Logout</button>`:'';
+  $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))}) <button class="btn alt" onclick="logout()">Logout</button>`:'';
   if(!ME) return loginView();
   if(ME.mustChange) return changePwView(true);
   shell();
@@ -76,7 +76,7 @@ VIEWS.home=async v=>{
     <button class="btn" onclick="saveParentEmail()">Save parent email</button><div id="m"></div></div>`;
   }else{
     const cards=[['Active Students',d.activeStudents],['Students Signed In', d.signedInStudents + ' / ' + d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
-    h+=`<div class="card"><h2>${esc(ME.role)} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
+    h+=`<div class="card"><h2>${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
   if(d.signedInList)h+='<div class="card"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
     if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
       <li>Students tab → Bulk Import Students (101 students file)</li>
@@ -120,7 +120,7 @@ VIEWS.students=async v=>{
   ${ME.role==='principal'?`<h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
   <input type="file" id="impFile" accept=".json"><button class="btn" onclick="importStudents()">Import students</button>
   <button class="btn alt" onclick="exportStudents()">Export backup JSON</button><div id="m"></div>`:''}
-  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th>${ME.role==='principal'?'<th>Parent mobile (principal only)</th><th>Actions</th>':''}</tr>
+  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th>${ME.role==='principal'?'<th>Parent mobile (Principal only)</th><th>Actions</th>':''}</tr>
   ${d.students.map(s=>`<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}${s.withdrawn?' <b class="err">Withdrawn</b>':''}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td>
   ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
     <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
