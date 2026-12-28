@@ -618,7 +618,7 @@ module.exports = async (req, res) => {
       await store.put('challans', c);
       return send(res, 200, { challan: c });
     }
-    if (path === '/fees') {
+    if (path === '/fees/due-date' && method === 'POST') {       if (!need(['principal', 'accounts'])) return;       if (!body.dueDate) return err(res, 400, 'dueDate required');       let updated = 0;       for (const c of await store.all('challans')) {         if (c.void || !(c.balance > 0)) continue;         c.dueDate = body.dueDate;         await store.put('challans', c);         updated++;       }       return send(res, 200, { updated, dueDate: body.dueDate });     }     if (path === '/fees') {
       if (!need()) return;
       let rows = await store.all('challans');
       if (user.role === 'student') rows = rows.filter(c => c.studentId === user.studentId);
