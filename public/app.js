@@ -47,10 +47,10 @@ function changePwView(first){
 window.doChangePw=async()=>{try{await post('/change-password',{current:$('#cp').value,next:$('#np').value});ME.mustChange=false;boot();}catch(e){msg($('#m'),e.message);}};
 
 const TABS={
- principal:[['home','🏠','Overview'],['students','🎓','Students'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff & Salary'],['messages','💬','Message Zone'],['past','📄','Past Papers'],['notices','📢','Notices']],
- teacher:[['home','🏠','Overview'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['past','📄','Past Papers'],['notices','📢','Notices']],
- accounts:[['home','🏠','Overview'],['students','🎓','Students'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff'],['past','📄','Past Papers'],['notices','📢','Notices']],
- student:[['home','🏠','Home'],['scheduled','⏱️','Scheduled Test'],['practice','📚','Practice Test'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fee'],['past','📄','Past Papers'],['notices','📢','Notices']]
+ principal:[['home','🏠','Overview'],['students','🎓','Students'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff & Salary'],['messages','💬','Message Zone'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
+ teacher:[['home','🏠','Overview'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
+ accounts:[['home','🏠','Overview'],['students','🎓','Students'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
+ student:[['home','🏠','Home'],['scheduled','⏱️','Scheduled Test'],['practice','📚','Practice Test'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fee'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']]
 };
 function shell(){
   const tabs=TABS[ME.role]||TABS.student;
@@ -99,7 +99,10 @@ window.uploadProfilePhoto=async()=>{
 window.removeProfilePhoto=async()=>{await post('/photo',{photo:null});ME.photo=null;shell();};
 window.saveParentEmail=async()=>{try{await post('/parent-email',{email:$('#pe1').value,confirm:$('#pe2').value});msg($('#m'),'Saved. Thank you.',true);}catch(e){msg($('#m'),e.message);}};
 window.saveGrace=async()=>{try{await post('/settings',{graceDays:$('#grace').value});msg($('#m'),'Saved',true);}catch(e){msg($('#m'),e.message);}};
-VIEWS.past=v=>{v.innerHTML=`<div class="card"><h2>Past Papers — download</h2><p class="muted">Previous years MDCAT / ECAT / NUMS papers.</p>
+VIEWS.past=v=>{v.innerHTML=`<div class="card"><h2>MDCAT Syllabus — download</h2><p class="muted">For teachers and students. Original PMDC syllabus and TAHIR institute mapping with new books.</p>
+<table><tr><td><b>PMDC MDCAT Syllabus 2026 (Original)</b></td><td><a href="/downloads/PMDC-MDCAT-Syllabus-2026.pdf" download>Download PDF</a></td></tr>
+<tr><td><b>TAHIR MDCAT Syllabus — New Books Mapping (Institute)</b></td><td><a href="/downloads/TAHIR-MDCAT-Syllabus-New-Books-Mapping.pdf" download>Download PDF</a></td></tr></table></div>
+<div class="card"><h2>Past Papers — download</h2><p class="muted">Previous years MDCAT / ECAT / NUMS papers.</p>
 <table>${PAST.map(p=>`<tr><td>${p[0]}</td><td><a href="/past-papers/${p[1]}" download>Download PDF</a></td></tr>`).join('')}</table></div>`;};
 VIEWS.notices=async v=>{
   const n=await api('/notices');
