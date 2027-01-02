@@ -535,10 +535,12 @@ window.saveManualMcq=async testId=>{try{
   msg($('#m3'),'MCQ saved',true);setTimeout(shell,700);
 }catch(e){msg($('#m3'),e.message);}};
 window._pickVals=id=>[...document.querySelectorAll('#'+id+' input:checked')].map(x=>x.value);
-window._pickList=items=>items.length?items.map(x=>`<label class="pick-item"><input type="checkbox" value="${esc(x.value)}"><span>${esc(x.label)}</span></label>`).join(''):'<p class="muted pick-empty">No items available.</p>';
+window._pickList=items=>items.length?items.map(x=>`<label class="pick-item"><input type="checkbox" value="${esc(x.value)}">${x.n!=null?`<span class="pick-count">${x.n} MCQs</span>`:''}<span>${esc(x.label)}${x.sub?`<br><small class="muted">${esc(x.sub)}</small>`:''}</span></label>`).join(''):'<p class="muted pick-empty">No items available.</p>';
 window.clearPick=(id,fn)=>{document.querySelectorAll('#'+id+' input:checked').forEach(x=>x.checked=false);if(fn)window[fn]();};
 window.dbSelect=async(testId,category)=>{
   const defMode=/mdcat|nums/i.test(category)?'mdcat':'full';
+  window._dbCategory=category;
+  try{const d=await api('/practice/meta');window._trees=Object.assign({},d.tree,window._trees);}catch(e){}
   $('#work').innerHTML=`<div class="card"><h3>Select from Database → Scheduled Test</h3>
   <p class="muted">Option 1: <b>MDCAT Syllabus</b> — the complete syllabus arranged by Unit, Topic and Subtopic. Option 2: <b>Full Chapter</b> — complete chapters in order from Chapter 01, followed by Topic and Subtopic.</p>
   <p class="muted">Scroll within each list to view all items. Tick one or more items to select them. If nothing is ticked in a list, all items in that list are included.</p>
@@ -546,14 +548,15 @@ window.dbSelect=async(testId,category)=>{
   <div><label>Syllabus Option</label><select id="dMode" onchange="loadDbUnits()">
     <option value="mdcat" ${defMode==='mdcat'?'selected':''}>1) MDCAT Syllabus (Unit-wise)</option>
     <option value="full" ${defMode==='full'?'selected':''}>2) Full Chapter</option></select></div>
-  <div><label>Subject</label><select id="dSubj" onchange="loadDbUnits()"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select></div>
+  <div><label>Subject (total MCQs)</label><select id="dSubj" onchange="loadDbUnits()"><option value="">Select Subject</option>${allowedSubjects().map(s=>{const n=Object.values(window._trees[s]||{}).reduce((a,ch)=>a+Object.values(ch).reduce((x,y)=>x+y,0),0);return `<option value="${esc(s)}">${esc(s)} (${n} MCQs)</option>`;}).join('')}</select></div>
   </div>
   <div class="db-grid">
   <div><div class="pick-head"><label id="dUnitLabel">Unit</label><button type="button" class="pick-clear" onclick="clearPick('dChap','loadDbTopics')">Clear</button></div><div id="dChap" class="picklist" onchange="loadDbTopics()"></div></div>
   <div><div class="pick-head"><label>Topic</label><button type="button" class="pick-clear" onclick="clearPick('dTopic','loadDbSubtopics')">Clear</button></div><div id="dTopic" class="picklist" onchange="loadDbSubtopics()"></div></div>
-  <div><div class="pick-head"><label>Subtopic</label><button type="button" class="pick-clear" onclick="clearPick('dSubtopic')">Clear</button></div><div id="dSubtopic" class="picklist"></div></div>
-  </div><div class="row">
-  <input id="dQ" placeholder="Search question"><select id="dLimit"><option>50</option><option>100</option><option selected>200</option><option>500</option></select></div>
+  <div><div class="pick-head"><label>Subtopic</label><button type="button" class="pick-clear" onclick="clearPick('dSubtopic','dbSelInfo')">Clear</button></div><div id="dSubtopic" class="picklist" onchange="dbSelInfo()"></div></div>
+  </div><p class="muted" id="dSelInfo"></p><div class="row">
+  <div><label>Number of MCQs to show</label><input id="dLimit" type="number" value="200" min="1" max="500"></div>
+  <div><label>Search question (optional)</label><input id="dQ" placeholder="Leave empty to show all selected"></div></div>
   <p class="muted" id="dNote"></p>
   <button class="btn" onclick="dbSearch('${testId}','${esc(category)}')">Search</button><div id="dList"></div></div>`;
   $('#work').scrollIntoView();
@@ -569,13 +572,13 @@ window.loadDbUnits=async()=>{
       const u=MDCAT_SYLLABUS[subj][i];
       const n=u.groups.reduce((a,g)=>a+groupSubtopics(subj,g).reduce((x,y)=>x+y.n,0),0);
       const yr=unitYearLabel(u);
-      return {value:String(i),label:`Unit ${String(pos+1).padStart(2,'0')}: ${u.name}${yr?' — '+yr:''} (${n} MCQs)`};}));
+      return {value:String(i),n,label:`Unit ${String(pos+1).padStart(2,'0')}: ${u.name}`,sub:yr};}));
     $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning is arranged by unit, topic and subtopic. Each unit contains more than 100 MCQs.':'Select a unit to view its topics and subtopics. If no unit is selected, MCQs from the complete subject will be included.';
   }else{
     $('#dUnitLabel').textContent='Full Chapter (in order from Chapter 01)';
     sel.innerHTML=window._pickList(sortChapters(Object.keys(window._trees[subj])).map(c=>{
       const n=Object.values(window._trees[subj][c]).reduce((a,b)=>a+b,0);
-      return {value:c,label:`${chapLabel(c)} (${n} MCQs)`};}));
+      return {value:c,n,label:chapLabel(c)};}));
     $('#dNote').textContent=mode==='mdcat'?'This subject is not part of the MDCAT unit syllabus (Mathematics and Computer Science are ECAT subjects), so the Full Chapter option is shown.':'Select a chapter to view its topics and subtopics. If no subtopic is selected, the complete chapter will be included.';
   }
   loadDbTopics();
@@ -600,7 +603,7 @@ window.loadDbTopics=()=>{
     let n=0;
     if(g.group)n=groupSubtopics(subj,g.group).reduce((a,x)=>a+x.n,0);
     else n=Object.values(window._trees[subj][g.chapter]||{}).reduce((a,b)=>a+b,0);
-    return {value:g.key,label:`${g.label} (${n} MCQs)`};}));
+    return {value:g.key,n,label:g.label};}));
   loadDbSubtopics();
 };
 window._dbSelectedGroups=()=>{
@@ -616,7 +619,16 @@ window.loadDbSubtopics=()=>{
     subs.forEach(x=>seen.set(x.chapter+'\0'+x.topic,x));
   }
   $('#dSubtopic').innerHTML=window._pickList([...seen.values()].map(x=>
-    ({value:JSON.stringify([x.chapter,x.topic]),label:`${x.topic} — ${chapLabel(x.chapter)} (${x.n})`})));
+    ({value:JSON.stringify([x.chapter,x.topic]),n:x.n,label:x.topic,sub:chapLabel(x.chapter)})));
+  dbSelInfo();
+};
+window.dbSelInfo=()=>{
+  const el=$('#dSelInfo'); if(!el)return;
+  const picked=window._pickVals('dSubtopic').map(v=>JSON.parse(v));
+  const subj=$('#dSubj').value;
+  if(picked.length){const n=picked.reduce((a,p)=>a+(((window._trees[subj]||{})[p[0]]||{})[p[1]]||0),0);
+    el.textContent=`Selected subtopics contain ${n} MCQs in total. Search will show up to the number entered above.`;}
+  else el.textContent=subj?'No subtopic ticked: Search will include all MCQs of the selected unit/topic.':'';
 };
 window._dbPairs=()=>{
   const subj=$('#dSubj').value; if(!subj)return [];

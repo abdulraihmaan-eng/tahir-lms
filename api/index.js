@@ -335,7 +335,7 @@ module.exports = async (req, res) => {
       let rows = (await store.all('mcqs')).filter(m => !m.testId);
       rows = rows.filter(m => (!subject || m.subject === subject) && (!chapter || chapter.split('||').includes(m.chapter)) && (!topic || topic.split('||').includes(m.topic)) &&
         (!pairSet.size || pairSet.has(m.chapter + '\0' + m.topic)) &&
-        (!category || (m.categories || []).includes(category)) && (!q || (m.question + m.topic).toLowerCase().includes(q)));
+        (!q || (m.question + m.topic).toLowerCase().includes(q)));
       const chapNum = c => { const m = String(c).match(/(First|Second) Year (?:Chapter|Unit) (\d+)|^Chapter (\d+)/); return m ? [(m[1] === 'Second' ? 1 : 0), parseInt(m[2] || m[3])] : [2, 999]; };
       rows.sort((x, y) => { const kx = chapNum(x.chapter), ky = chapNum(y.chapter); return String(x.subject).localeCompare(String(y.subject)) || kx[0] - ky[0] || kx[1] - ky[1] || String(x.topic).localeCompare(String(y.topic), undefined, { numeric: true }) || String(x.question).localeCompare(String(y.question)); });
       if (user.role === 'teacher') rows = rows.filter(m => (m.categories || []).some(c => teacherCan(user, m.subject, c)));
