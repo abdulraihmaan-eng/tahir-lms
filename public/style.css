@@ -66,3 +66,5 @@ html.view-mobile table{font-size:13px}
 .pick-empty{font-size:12.5px;padding:8px;margin:0}
 html.view-mobile .db-grid{grid-template-columns:1fr}
 html.view-mobile .picklist{height:200px}
+
+u{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1.5px}

@@ -155,6 +155,15 @@ async function syncMcqSameRound(doc, sourceTest, user) {
 }
 const teacherCan = (user, subject, category) => user.role === 'principal' ||
   (user.role === 'teacher' && (user.assignments || []).some(a => a.subject === subject && normCategory(a.category) === normCategory(category)));
+const teacherInCategory = (user, category) => user.role === 'principal' ||
+  (user.role === 'teacher' && (user.assignments || []).some(a => normCategory(a.category) === normCategory(category)));
+const canManageTest = (user, test) => user.role === 'principal' ||
+  (user.role === 'teacher' && (test.createdBy === user.id || teacherInCategory(user, test.category)));
+function parseTestTime(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const d = new Date(v);
+  return isNaN(d) ? undefined : d.toISOString();
+}
 
 async function ensurePrincipalFromEnv() {
   if (!process.env.PRINCIPAL_PASSWORD) return;
@@ -394,22 +403,86 @@ module.exports = async (req, res) => {
     if (path === '/tests' && method === 'POST') {
       if (!need(['principal', 'teacher'])) return;
       const category = normCategory(body.category);
+      if (!CATEGORIES.includes(category)) return err(res, 400, 'Please select a valid category');
+      if (!teacherInCategory(user, category)) return err(res, 403, 'This category is not assigned to you');
       const round = String(body.round || '').trim() || 'R:1';
-      const test = { id: uid('test'), name: `${category} ${round}`, category, round, type: 'scheduled', opensAt: body.opensAt || null, closesAt: body.closesAt || null, status: body.status || 'open', createdBy: user.id, createdAt: now() };
+      const opensAt = parseTestTime(body.opensAt), closesAt = parseTestTime(body.closesAt);
+      if (opensAt === undefined || closesAt === undefined) return err(res, 400, 'Please enter a valid opening and closing time');
+      if (opensAt && closesAt && closesAt <= opensAt) return err(res, 400, 'Closing time must be after opening time');
+      const duplicate = (await store.all('tests')).find(t => t.category === category && String(t.round).toLowerCase() === round.toLowerCase());
+      if (duplicate) return err(res, 409, 'A test for this category and round already exists. Please edit that test instead of creating a duplicate.');
+      const name = String(body.name || '').trim() || `${category} ${round}`;
+      const test = { id: uid('test'), name, category, round, type: 'scheduled', opensAt, closesAt, status: body.status === 'closed' ? 'closed' : 'open', createdBy: user.id, createdAt: now() };
       await store.put('tests', test);
       return send(res, 200, { test });
+    }
+    if (path === '/tests/update' && method === 'POST') {
+      if (!need(['principal', 'teacher'])) return;
+      const test = await store.get('tests', body.testId);
+      if (!test) return err(res, 404, 'Test not found');
+      if (!canManageTest(user, test)) return err(res, 403, 'You can edit only tests in your assigned category');
+      const opensAt = body.opensAt === undefined ? test.opensAt : parseTestTime(body.opensAt);
+      const closesAt = body.closesAt === undefined ? test.closesAt : parseTestTime(body.closesAt);
+      if (opensAt === undefined || closesAt === undefined) return err(res, 400, 'Please enter a valid opening and closing time');
+      if (opensAt && closesAt && closesAt <= opensAt) return err(res, 400, 'Closing time must be after opening time');
+      if (body.status !== undefined && !['open', 'closed'].includes(body.status)) return err(res, 400, 'Status must be open or closed');
+      // Name, category and round identify the paper, so only the Principal may change them.
+      if (user.role === 'principal') {
+        if (body.category !== undefined) {
+          const category = normCategory(body.category);
+          if (!CATEGORIES.includes(category)) return err(res, 400, 'Please select a valid category');
+          test.category = category;
+        }
+        if (body.round !== undefined && String(body.round).trim()) test.round = String(body.round).trim();
+        if (body.name !== undefined && String(body.name).trim()) test.name = String(body.name).trim();
+        const duplicate = (await store.all('tests')).find(t => t.id !== test.id && t.category === test.category && String(t.round).toLowerCase() === String(test.round).toLowerCase());
+        if (duplicate) return err(res, 409, 'Another test already exists for this category and round');
+      }
+      test.opensAt = opensAt; test.closesAt = closesAt;
+      if (body.status !== undefined) test.status = body.status;
+      test.updatedAt = now(); test.updatedBy = user.id;
+      await store.put('tests', test);
+      let updatedSiblings = 0;
+      if (body.applyToRound) {
+        const siblings = (await store.all('tests')).filter(t => t.id !== test.id && String(t.round).toLowerCase() === String(test.round).toLowerCase());
+        for (const sib of siblings) {
+          if (!canManageTest(user, sib)) continue;
+          sib.opensAt = opensAt; sib.closesAt = closesAt;
+          if (body.status !== undefined) sib.status = body.status;
+          sib.updatedAt = now(); sib.updatedBy = user.id;
+          await store.put('tests', sib); updatedSiblings++;
+        }
+      }
+      return send(res, 200, { test, updatedSiblings });
+    }
+    if (path === '/tests/delete' && method === 'POST') {
+      if (!need(['principal', 'teacher'])) return;
+      const test = await store.get('tests', body.testId);
+      if (!test) return err(res, 404, 'Test not found');
+      const attempts = await store.all('attempts', { testId: test.id });
+      if (user.role === 'teacher' && test.createdBy !== user.id) return err(res, 403, 'A teacher can delete only a test created by that teacher. Please ask the Principal to delete this test.');
+      if (attempts.length && !(user.role === 'principal' && body.force)) {
+        return send(res, 409, { error: `This test has ${attempts.length} student attempt(s). Deleting it will also delete those results.`, attemptCount: attempts.length, needsForce: user.role === 'principal' });
+      }
+      const paperMcqs = await store.all('mcqs', { testId: test.id });
+      for (const m of paperMcqs) await store.del('mcqs', m.id);
+      for (const a of attempts) await store.del('attempts', a.id);
+      await store.del('tests', test.id);
+      return send(res, 200, { ok: true, deletedTest: test.name, deletedMcqs: paperMcqs.length, deletedAttempts: attempts.length });
     }
     if (path === '/tests' && method === 'GET') {
       if (!need()) return;
       let tests = await store.all('tests');
       const mcqs = await store.all('mcqs');
       const counts = {}; mcqs.filter(m => m.testId).forEach(m => counts[m.testId] = (counts[m.testId] || 0) + 1);
+      const attemptCounts = {}; (await store.all('attempts')).forEach(a => attemptCounts[a.testId] = (attemptCounts[a.testId] || 0) + 1);
+      if (user.role === 'teacher') tests = tests.filter(t => t.createdBy === user.id || teacherInCategory(user, t.category));
       if (user.role === 'student') {
         const st = await store.get('students', user.studentId);
         tests = tests.filter(t => t.category === st.category);
         const mine = await store.all('attempts', { studentId: st.id });
-        tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0, attempted: mine.some(a => a.testId === t.id) }));
-      } else tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0 }));
+        tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0, attemptCount: attemptCounts[t.id] || 0, attempted: mine.some(a => a.testId === t.id) }));
+      } else tests = tests.map(t => ({ ...t, mcqCount: counts[t.id] || 0, attemptCount: attemptCounts[t.id] || 0 }));
       tests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       return send(res, 200, { tests });
     }
@@ -614,6 +687,14 @@ module.exports = async (req, res) => {
       }
       return send(res, 200, { created, skipped });
     }
+    if (path === '/fees/update-due-date' && method === 'POST') {
+      if (!need(['principal', 'accounts'])) return;
+      if (!body.month || !body.dueDate) return err(res, 400, 'Month and new due date are required');
+      let rows = (await store.all('challans')).filter(c => !c.void && c.month === body.month);
+      if (body.category) rows = rows.filter(c => c.category === normCategory(body.category));
+      for (const c of rows) { c.dueDate = body.dueDate; await store.put('challans', c); }
+      return send(res, 200, { updated: rows.length });
+    }
     if (path === '/fees/receive' && method === 'POST') {
       if (!need(['principal', 'accounts'])) return;
       const c = await store.get('challans', body.challanId);
@@ -655,6 +736,11 @@ module.exports = async (req, res) => {
       await store.put('notices', n);
       return send(res, 200, { notice: n });
     }
+    if (path === '/notices/delete' && method === 'POST') {
+      if (!need(['principal'])) return;
+      await store.del('notices', body.id);
+      return send(res, 200, { ok: true });
+    }
     if (path === '/notices') {
       if (!need()) return;
       const rows = await store.all('notices');
@@ -676,8 +762,12 @@ module.exports = async (req, res) => {
     }
     if (path === '/dashboard') {
       if (!need(['principal', 'teacher', 'accounts', 'student'])) return;
-      const [students, attempts, challans, attendance, tests, mcqs, staff] = await Promise.all([
-        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords')]);
+      const [students, attempts, challans, attendance, tests, mcqs, staff, allUsers] = await Promise.all([
+        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords'), store.all('users')]);
+      const studentById = new Map(students.map(st => [st.id, st]));
+      const signedInList = allUsers.filter(u => u.role === 'student' && u.lastLogin && studentById.has(u.studentId) && !studentById.get(u.studentId).withdrawn)
+        .map(u => { const st = studentById.get(u.studentId); return { roll: st.rollNumber, name: st.name, lastLogin: u.lastLogin }; })
+        .sort((a, b) => a.roll.localeCompare(b.roll));
       const today = now().slice(0, 10), month = now().slice(0, 7);
       const paidToday = challans.filter(c => (c.paidAt || '').startsWith(today)).reduce((s, c) => s + c.paid, 0);
       const out = {
@@ -685,6 +775,7 @@ module.exports = async (req, res) => {
         withdrawn: students.filter(s => s.withdrawn).length,
         staff: staff.filter(s => s.active).length,
         tests: tests.length, practiceMcqs: mcqs.filter(m => !m.testId).length,
+        signedInStudents: signedInList.length, signedInList, notSignedInStudents: students.filter(s2 => !s2.withdrawn).length - signedInList.length,
         attempts: attempts.length,
         attendanceToday: attendance.filter(a => a.date === today && a.subject === 'General').length,
         feeReceivedToday: paidToday,
