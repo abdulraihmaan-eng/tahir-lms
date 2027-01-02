@@ -1,20 +1,78 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+/* TAHIR LMS view mode: auto (phone portrait = Mobile Site, phone landscape = Desktop Site),
+   or manual Desktop Site / Mobile Site. Choice is saved on this device only. */
+(function(){
+  var KEY='tahir-lms-view-mode';
+  function saved(){try{var m=localStorage.getItem(KEY);return (m==='desktop'||m==='mobile'||m==='auto')?m:'auto';}catch(e){return 'auto';}}
+  function isPhone(){var s=window.screen||{};var w=s.width||window.innerWidth||0,h=s.height||window.innerHeight||0;return Math.min(w,h)>0&&Math.min(w,h)<600;}
+  function effective(mode){
+    if(mode==='desktop'||mode==='mobile')return mode;
+    if(!isPhone())return 'desktop'; /* laptop / tablet: desktop in Auto */
+    return window.innerWidth>window.innerHeight?'desktop':'mobile';
+  }
+  function apply(){
+    var mode=saved(),eff=effective(mode),root=document.documentElement;
+    root.classList.remove('view-desktop','view-mobile');
+    root.classList.add('view-'+eff);
+    root.setAttribute('data-view-mode',mode);
+    root.setAttribute('data-view-effective',eff);
+    var meta=document.querySelector('meta[name="viewport"]');
+    if(meta){
+      var want=eff==='desktop'&&isPhone()?'width=1180':'width=device-width,initial-scale=1';
+      if(meta.getAttribute('content')!==want)meta.setAttribute('content',want);
+    }
+    var btns=document.querySelectorAll('[data-view-set]');
+    for(var i=0;i<btns.length;i++){
+      var on=btns[i].getAttribute('data-view-set')===mode;
+      btns[i].classList.toggle('on',on);
+      btns[i].setAttribute('aria-pressed',on?'true':'false');
+    }
+    var note=document.getElementById('viewNote');
+    if(note)note.textContent=mode==='auto'?(eff==='desktop'?'Landscape: Desktop Site':'Portrait: Mobile Site'):(eff==='desktop'?'Desktop Site':'Mobile Site');
+  }
+  window.tahirSetView=function(mode){
+    if(mode!=='desktop'&&mode!=='mobile'&&mode!=='auto')mode='auto';
+    try{localStorage.setItem(KEY,mode);}catch(e){}
+    apply();
+  };
+  window.tahirApplyView=apply;
+  apply(); /* before first paint: correct viewport + layout class */
+  var t=null;
+  function later(){clearTimeout(t);t=setTimeout(apply,60);}
+  window.addEventListener('orientationchange',later);
+  window.addEventListener('resize',later);
+  document.addEventListener('DOMContentLoaded',function(){
+    apply();
+    var btns=document.querySelectorAll('[data-view-set]');
+    for(var i=0;i<btns.length;i++)(function(b){b.addEventListener('click',function(){window.tahirSetView(b.getAttribute('data-view-set'));});})(btns[i]);
+  });
+})();
+</script>
 <title>TAHIR Entry Test Preparations</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/icon-192.png?v=6">
 <meta name="apple-mobile-web-app-title" content="TAHIR Entry Test Preparations">
 <meta name="theme-color" content="#065f46">
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=8">
 </head><body>
 <header>
   <img src="/logo.jpg?v=6" alt="TAHIR logo" class="logo">
   <div><div class="brand">TAHIR <span class="badge">LMS</span></div>
   <div class="sub">GROUP OF SCHOOLS, COLLEGES &amp; ACADEMIES</div></div>
-  <div class="spacer"></div><div id="who"></div>
+  <div class="spacer"></div>
+  <div class="view-toggle" role="group" aria-label="Site view">
+    <span class="view-label">Site:</span>
+    <button type="button" data-view-set="auto" title="Portrait: Mobile Site, Landscape: Desktop Site">Auto</button>
+    <button type="button" data-view-set="desktop" title="Desktop Site (laptop jesa view)">Desktop</button>
+    <button type="button" data-view-set="mobile" title="Mobile Site">Mobile</button>
+    <span id="viewNote" class="view-note"></span>
+  </div>
+  <div id="who"></div>
 </header>
 <main id="app"><p class="muted">Loading…</p></main>
 <footer>7-H Block Qaisar Town, Shahdara, Lahore · 03035600224</footer>
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body></html>

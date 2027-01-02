@@ -343,6 +343,26 @@ U('Logical Problems',[['Ranking and Order','L',7,null],['Age and Time','L',9,nul
 U('Course of Action',[['Logical Conclusions (related practice)','L',8,null]]),
 U('Cause and Effect',[['Classification (related practice)','L',4,null]])]
 };
+
+/* Unit tarteeb: pehle First Year units (chapter number ki tarteeb mein), phir Second Year units.
+   Mixed unit (First+Second) First Year walon ke saath apne First Year chapter par ayega. */
+const unitYearKey=u=>{
+  const ys=u.groups.map(g=>g[1]);
+  if(ys.includes('F'))return[0,Math.min(...u.groups.filter(g=>g[1]==='F').map(g=>g[2]||999))];
+  if(ys.includes('S'))return[1,Math.min(...u.groups.filter(g=>g[1]==='S').map(g=>g[2]||999))];
+  return[2,999];
+};
+const unitYearLabel=u=>{
+  const ys=u.groups.map(g=>g[1]);
+  if(ys.includes('F')&&ys.includes('S'))return'First + Second Year';
+  if(ys.includes('F'))return'First Year';
+  if(ys.includes('S'))return'Second Year';
+  return'';
+};
+const mdcatUnitOrder=subj=>(MDCAT_SYLLABUS[subj]||[]).map((u,i)=>i)
+  .sort((a,b)=>{const ka=unitYearKey(MDCAT_SYLLABUS[subj][a]),kb=unitYearKey(MDCAT_SYLLABUS[subj][b]);
+    return ka[0]-kb[0]||ka[1]-kb[1]||a-b;});
+const mdcatUnitNo=(subj,i)=>mdcatUnitOrder(subj).indexOf(i)+1;
 const resolveChapter=(subj,year,num)=>{
   const keys=Object.keys(window._trees[subj]||{});
   if(year==='E')return sortChapters(keys);
@@ -417,10 +437,12 @@ window.loadDbUnits=async()=>{
   if(!subj){sel.innerHTML='';return;}
   if(!window._trees[subj]){const d=await api('/practice/meta?subject='+encodeURIComponent(subj));window._trees[subj]=d.tree[subj]||{};}
   if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
-    $('#dUnitLabel').textContent='MDCAT Unit (sara syllabus)';
-    sel.innerHTML=MDCAT_SYLLABUS[subj].map((u,i)=>{
+    $('#dUnitLabel').textContent='MDCAT Unit (First Year pehle, phir Second Year)';
+    sel.innerHTML=mdcatUnitOrder(subj).map((i,pos)=>{
+      const u=MDCAT_SYLLABUS[subj][i];
       const n=u.groups.reduce((a,g)=>a+groupSubtopics(subj,g).reduce((x,y)=>x+y.n,0),0);
-      return `<option value="${i}">Unit ${String(i+1).padStart(2,'0')}: ${esc(u.name)} (${n} MCQs)</option>`;}).join('');
+      const yr=unitYearLabel(u);
+      return `<option value="${i}">Unit ${String(pos+1).padStart(2,'0')}: ${esc(u.name)}${yr?' — '+yr:''} (${n} MCQs)</option>`;}).join('');
     $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning topic-wise hai. Course of Action / Cause and Effect ke alag bank topics abhi nahi, un mein related practice topics show hain.':'Unit select karein, aage uske Topics aur Subtopics show honge. Kuch select na karein to pure subject ke MCQs ayenge.';
   }else{
     $('#dUnitLabel').textContent='Full Chapter (Chapter 01 se tarteeb mein)';
@@ -435,9 +457,9 @@ window._dbGroups=()=>{
   const subj=$('#dSubj').value, mode=$('#dMode').value;
   if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
     const units=[...$('#dChap').selectedOptions].map(o=>parseInt(o.value));
-    const list=units.length?units:MDCAT_SYLLABUS[subj].map((u,i)=>i);
+    const list=units.length?units:mdcatUnitOrder(subj);
     const out=[];
-    list.forEach(i=>MDCAT_SYLLABUS[subj][i].groups.forEach((g,j)=>out.push({key:i+'|'+j,unit:i,label:'Unit '+String(i+1).padStart(2,'0')+' · '+g[0],group:g})));
+    list.forEach(i=>MDCAT_SYLLABUS[subj][i].groups.forEach((g,j)=>out.push({key:i+'|'+j,unit:i,label:'Unit '+String(mdcatUnitNo(subj,i)).padStart(2,'0')+' · '+g[0],group:g})));
     return out;
   }
   const chs=[...$('#dChap').selectedOptions].map(o=>o.value);
