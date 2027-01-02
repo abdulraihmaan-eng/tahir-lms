@@ -25,7 +25,7 @@ if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catc
 
 async function boot(){
   try{ ME=(await api('/me')).user; }catch{ ME=null; }
-  $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))}) <button class="btn alt" onclick="logout()">Logout</button>`:'';
+  $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))}) <button class="btn alt" id="notifBtn" onclick="enableNotifications()">🔔 Enable Notifications</button> <button class="btn alt" onclick="logout()">Logout</button>`:''; if(ME)startNotificationPolling();
   if(!ME) return loginView();
   if(ME.mustChange) return changePwView(true);
   shell();
@@ -171,37 +171,26 @@ const studentWelcomeMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
 'Best wishes for your entry test preparation.','',
 'TAHIR Group of Schools, Colleges & Academies'].filter(x=>x!==null&&x!==undefined).join('\n').replace(/\n{3,}/g,'\n\n');
 function studentSendPanel(o){
-  const text=studentWelcomeMessage(o), num=normMobile(o.mobile), enc=encodeURIComponent(text);
-  const wa=num?`https://wa.me/${num}?text=${enc}`:`https://api.whatsapp.com/send?text=${enc}`;
-  const sms=num?`sms:+${num}?&body=${enc}`:`sms:?&body=${enc}`;
-  return `<div class="card" style="border:2px solid #065f46;margin-top:10px">
-  <h3>Send welcome message to ${esc(o.name||'student')}</h3>
-  ${num?`<p class="muted">Parent mobile: ${esc(o.mobile)} — tap a button below. The welcome message with LMS link, ID, password and instructions will open ready to send.</p>`
-       :`<p class="err">Parent mobile number is not entered. Add it through Edit, or use Copy Message.</p>`}
-  <textarea id="studentMsg" rows="16" readonly style="width:100%">${esc(text)}</textarea>
-  <div class="row" style="margin-top:8px">
-    <a class="btn" style="display:inline-block;text-decoration:none" target="_blank" rel="noopener" href="${wa}">Send via WhatsApp</a>
-    <a class="btn alt" style="display:inline-block;text-decoration:none" href="${sms}">Send SMS</a>
-    <button class="btn alt" onclick="copyStudentMsg()">Copy Message</button>
-    <button class="btn alt" onclick="shell()">Refresh list</button>
-  </div><div id="copyStudentMsg"></div></div>`;
+  window._lastStudentMsg=o;
+  return `<span class="ok">Welcome message ready for ${esc(o.name||'student')}:</span> <button class="btn" onclick="sendLastStudent('whatsapp')">Open WhatsApp</button> <button class="btn alt" onclick="sendLastStudent('sms')">Open SMS</button>`;
 }
+window.sendLastStudent=ch=>{const o=window._lastStudentMsg;if(!o)return;const t=studentWelcomeMessage(o);ch==='sms'?openSMS(o.mobile,t):openWhatsApp(o.mobile,t);};
 window.copyStudentMsg=async()=>{const t=$('#studentMsg');try{await navigator.clipboard.writeText(t.value);}catch{t.select();document.execCommand('copy');}const c=$('#copyStudentMsg');if(c)c.innerHTML='<p class="ok">Message copied.</p>';};
-function showStudentSend(o){const m=$('#studentSend');if(m){m.innerHTML=studentSendPanel(o);m.scrollIntoView({behavior:'smooth'});}}
-window.sendStudentWelcome=async id=>{
+function showStudentSend(o){const m=$('#studentSend');if(m)m.innerHTML=studentSendPanel(o);}
+window.sendStudentWelcome=async(id,ch)=>{
   const s=(window._students||[]).find(x=>x.id===id); if(!s)return;
-  if(s.temporaryPassword){showStudentSend({name:s.name,username:s.username||s.rollNumber,rollNumber:s.rollNumber,password:s.temporaryPassword,mobile:s.parentMobile,category:s.category});return;}
+  const open=pw=>{const o={name:s.name,username:s.username||s.rollNumber,rollNumber:s.rollNumber,password:pw,mobile:s.parentMobile,category:s.category};const t=studentWelcomeMessage(o);ch==='sms'?openSMS(o.mobile,t):openWhatsApp(o.mobile,t);};
+  if(s.temporaryPassword){open(s.temporaryPassword);return;}
   const why=s.passwordChanged?'This student has changed the password, so the present password cannot be sent.':'The original password is not stored in the LMS, so it cannot be sent.';
   if(!confirm(why+'\n\nReset password and send a new welcome message to '+s.name+'?\nThe old password will stop working.'))return;
-  try{const r=await post('/students/reset-password',{studentId:id});s.temporaryPassword=r.temporaryPassword;s.passwordChanged=false;
-  showStudentSend({name:s.name,username:r.username,rollNumber:s.rollNumber,password:r.temporaryPassword,mobile:s.parentMobile,category:s.category});}
+  try{const r=await post('/students/reset-password',{studentId:id});s.temporaryPassword=r.temporaryPassword;s.passwordChanged=false;open(r.temporaryPassword);}
   catch(e){alert(e.message);}
 };
 function studentRow(s){
   const status=s.withdrawn?'<b class="err">Withdrawn</b>'+(s.withdrawnAt?'<br><span class="muted">'+esc(String(s.withdrawnAt).slice(0,10))+'</span>':'')+(s.withdrawReason?'<br><span class="muted">'+esc(s.withdrawReason)+'</span>':''):'<span class="ok">Active</span>';
   return `<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td><td>${status}</td>
   ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
-    ${s.withdrawn?`<button class="btn" onclick="toggleWithdraw('${s.id}',false)">Reactivate Student</button>`:`<button class="btn" onclick="sendStudentWelcome('${s.id}')">Send WhatsApp / SMS</button>`}
+    ${s.withdrawn?`<button class="btn" onclick="toggleWithdraw('${s.id}',false)">Reactivate Student</button>`:`<button class="btn" onclick="sendStudentWelcome('${s.id}','whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendStudentWelcome('${s.id}','sms')">SMS</button>`}
     <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
     ${s.withdrawn?'':`<button class="btn alt" onclick="toggleWithdraw('${s.id}',true)">Withdraw</button>`}
     <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`;}
@@ -302,15 +291,15 @@ window.addStudentManual=async()=>{
     const h=document.querySelector('.card h2'); if(h)h.textContent='Students ('+window._students.length+')';
     window._studentFilter='active'; filterStudents();
     ['nsRoll','nsName','nsFather','nsSection','nsMobile','nsEmail','nsPw'].forEach(id=>{const e=$('#'+id);if(e)e.value='';});
-    msg(m,'Student added: '+st.rollNumber+' — '+st.name+'. Send the welcome message below.',true);
+    msg(m,'Student added: '+st.rollNumber+' — '+st.name+'. Tap WhatsApp or SMS to send the welcome message directly.',true);
     showStudentSend({name:st.name,username:st.username||st.rollNumber,rollNumber:st.rollNumber,password:st.temporaryPassword,mobile:st.parentMobile,category:st.category});
   }catch(e){msg(m,e.message);}
 };
 window.importStudents=async()=>{try{const rows=await readJsonFile($('#impFile'));const r=await post('/import/students',{students:rows});
   $('#m').innerHTML=`<p class="ok">Added ${r.added}, updated ${r.updated}. ${esc(r.note)}</p>`+
-  (window._issued=r.issued, r.issued.length?`<table><tr><th>Roll</th><th>Name</th><th>Temporary password</th><th>Send Welcome</th></tr>${r.issued.map((x,i)=>`<tr><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td><b>${x.temporaryPassword}</b></td><td><button class="btn" onclick="sendIssuedWelcome(${i})">Send WhatsApp / SMS</button></td></tr>`).join('')}</table>`:'');
+  (window._issued=r.issued, r.issued.length?`<table><tr><th>Roll</th><th>Name</th><th>Temporary password</th><th>Send Welcome</th></tr>${r.issued.map((x,i)=>`<tr><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td><b>${x.temporaryPassword}</b></td><td><button class="btn" onclick="sendIssuedWelcome(${i},'whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendIssuedWelcome(${i},'sms')">SMS</button></td></tr>`).join('')}</table>`:'');
 }catch(e){msg($('#m'),e.message);}};
-window.sendIssuedWelcome=i=>{const x=(window._issued||[])[i];if(x)showStudentSend({name:x.name,username:x.rollNumber,rollNumber:x.rollNumber,password:x.temporaryPassword,mobile:x.parentMobile,category:x.category});};
+window.sendIssuedWelcome=(i,ch)=>{const x=(window._issued||[])[i];if(!x)return;const o={name:x.name,username:x.rollNumber,rollNumber:x.rollNumber,password:x.temporaryPassword,mobile:x.parentMobile,category:x.category};const t=studentWelcomeMessage(o);ch==='sms'?openSMS(o.mobile,t):openWhatsApp(o.mobile,t);};
 window.exportStudents=async()=>{const d=await api('/export/students');download('tahir-students-backup.json',JSON.stringify(d,null,2),'application/json');};
 window.resetStudentPw=async id=>{const s=(window._students||[]).find(x=>x.id===id)||{};if(!confirm('Reset password for '+(s.name||'this student')+'? The old password will stop working.'))return;const r=await post('/students/reset-password',{studentId:id});s.temporaryPassword=r.temporaryPassword;s.passwordChanged=false;showStudentSend({name:s.name,username:r.username,rollNumber:s.rollNumber,password:r.temporaryPassword,mobile:s.parentMobile,category:s.category});};
 window.toggleWithdraw=async(id,w)=>{
@@ -328,6 +317,9 @@ function download(name,text,type){const a=document.createElement('a');a.href=URL
 
 /* ---------- staff login Send SMS / WhatsApp ---------- */
 const lmsLink=()=>/localhost|127\.0\.0\.1/.test(location.hostname)?'https://tahir-lms.onrender.com':location.origin;
+const openWhatsApp=(mobile,text)=>{const num=normMobile(mobile);location.href=num?`https://wa.me/${num}?text=${encodeURIComponent(text)}`:`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;};
+const openSMS=(mobile,text)=>{const num=normMobile(mobile);location.href=(num?`sms:+${num}`:'sms:')+`?&body=${encodeURIComponent(text)}`;};
+const directSendButtons=(kind)=>`<button class="btn" onclick="${kind}('whatsapp')">WhatsApp</button> <button class="btn alt" onclick="${kind}('sms')">SMS</button>`;
 const normMobile=m=>{let d=String(m||'').replace(/[^0-9]/g,'');if(d.startsWith('0092'))d=d.slice(2);else if(d.startsWith('0'))d='92'+d.slice(1);else if(d.length===10&&d.startsWith('3'))d='92'+d;return d;};
 const staffLoginMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
 'Your TAHIR Entry Test Preparations LMS login has been created.','',
@@ -339,23 +331,12 @@ const staffLoginMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
 'Please login and change your password on first login. Keep your ID and password private.','',
 'TAHIR Group of Schools, Colleges & Academies'].filter(x=>x!==null&&x!==undefined).join('\n').replace(/\n{3,}/g,'\n\n');
 function staffSendPanel(o){
-  const text=staffLoginMessage(o), num=normMobile(o.mobile), enc=encodeURIComponent(text);
-  const wa=num?`https://wa.me/${num}?text=${enc}`:`https://api.whatsapp.com/send?text=${enc}`;
-  const sms=num?`sms:+${num}?&body=${enc}`:`sms:?&body=${enc}`;
-  return `<div class="card" style="border:2px solid #065f46;margin-top:10px">
-  <h3>Send login to ${esc(o.name||'staff')}</h3>
-  ${num?`<p class="muted">Mobile: ${esc(o.mobile)} — tap a button below, the message with LMS link, ID and password will open ready to send.</p>`
-       :`<p class="err">Mobile number not entered. Add the mobile number to send directly, or use Copy Message.</p>`}
-  <textarea id="staffMsg" rows="11" readonly style="width:100%">${esc(text)}</textarea>
-  <div class="row" style="margin-top:8px">
-    <a class="btn" style="display:inline-block;text-decoration:none" target="_blank" rel="noopener" href="${wa}">Send via WhatsApp</a>
-    <a class="btn alt" style="display:inline-block;text-decoration:none" href="${sms}">Send SMS</a>
-    <button class="btn alt" onclick="copyStaffMsg()">Copy Message</button>
-    <button class="btn alt" onclick="shell()">Refresh list</button>
-  </div><div id="copyMsg"></div></div>`;
+  window._lastStaffMsg=o;
+  return `<span class="ok">Login message ready for ${esc(o.name||'staff')}:</span> <button class="btn" onclick="sendLastStaff('whatsapp')">Open WhatsApp</button> <button class="btn alt" onclick="sendLastStaff('sms')">Open SMS</button>`;
 }
+window.sendLastStaff=ch=>{const o=window._lastStaffMsg;if(!o)return;const t=staffLoginMessage(o);ch==='sms'?openSMS(o.mobile,t):openWhatsApp(o.mobile,t);};
 window.copyStaffMsg=async()=>{const t=$('#staffMsg');try{await navigator.clipboard.writeText(t.value);}catch{t.select();document.execCommand('copy');}const c=$('#copyMsg');if(c)c.innerHTML='<p class="ok">Message copied.</p>';};
-window.sendStaffLogin=async id=>{
+window.sendStaffLogin=async(id,ch)=>{
   const s=(window._staff||[]).find(x=>x.id===id); if(!s)return;
   if(!s.username){alert('No login for this staff member.');return;}
   if(!s.temporaryPassword){alert('Password has been changed by the user. Use Reset password first, then send the new password.');return;}
@@ -365,7 +346,7 @@ window.sendStaffLogin=async id=>{
     if(!normMobile(mobile))return;
     try{await post('/staff/update-mobile',{staffId:s.id,mobile});s.mobile=mobile;}catch(e){alert(e.message);return;}
   }
-  const m=$('#m'); if(m){m.innerHTML=staffSendPanel({name:s.name,username:s.username,password:s.temporaryPassword,mobile,subject:s.subject,categories:s.categories});m.scrollIntoView({behavior:'smooth'});}
+  const o={name:s.name,username:s.username,password:s.temporaryPassword,mobile,subject:s.subject,categories:s.categories};const t=staffLoginMessage(o);ch==='sms'?openSMS(mobile,t):openWhatsApp(mobile,t);
 };
 
 VIEWS.staff=async v=>{
@@ -383,7 +364,7 @@ VIEWS.staff=async v=>{
     <button class="btn" onclick="addStaff()">Add staff</button><div id="m"></div>`:''}
   <table><tr><th>Name</th><th>Designation</th><th>Subject</th>${ME.role==='principal'?'<th>Mobile</th><th>Username</th><th>Temporary Password</th><th>Send Login</th><th>Login</th><th>Salary</th><th>Slip</th>':''}</tr>
   ${d.staff.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.designation)}</td><td>${esc(s.subject||'')}</td>
-  ${ME.role==='principal'?`<td>${esc(s.mobile||'—')}</td><td>${esc(s.username||'No login')}</td><td>${s.temporaryPassword?esc(s.temporaryPassword):(s.passwordChanged?'Changed by user':'Reset to get new')}</td><td>${s.username&&s.temporaryPassword?`<button class="btn" onclick="sendStaffLogin('${s.id}')">Send SMS / WhatsApp</button>`:(s.username?'<span class="muted">Reset to send new</span>':'')}</td><td>${s.username?`<button class="btn alt" onclick="resetStaffPw('${esc(s.username)}')">Reset password</button>`:''}</td><td>Rs ${s.salaryPackage||0}</td><td><button class="btn alt" onclick="makeSlip('${s.id}')">Generate slip</button></td>`:''}</tr>`).join('')}</table></div>
+  ${ME.role==='principal'?`<td>${esc(s.mobile||'—')}</td><td>${esc(s.username||'No login')}</td><td>${s.temporaryPassword?esc(s.temporaryPassword):(s.passwordChanged?'Changed by user':'Reset to get new')}</td><td>${s.username&&s.temporaryPassword?`<button class="btn" onclick="sendStaffLogin('${s.id}','whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendStaffLogin('${s.id}','sms')">SMS</button>`:(s.username?'<span class="muted">Reset to send new</span>':'')}</td><td>${s.username?`<button class="btn alt" onclick="resetStaffPw('${esc(s.username)}')">Reset password</button>`:''}</td><td>Rs ${s.salaryPackage||0}</td><td><button class="btn alt" onclick="makeSlip('${s.id}')">Generate slip</button></td>`:''}</tr>`).join('')}</table></div>
   ${ME.role==='principal'?`<div class="card"><h3>Salary slips</h3><table><tr><th>Name</th><th>Month</th><th>Net</th><th>Paid</th><th>Balance</th><th></th></tr>
   ${slips.map(s=>`<tr><td>${esc(s.name)}</td><td>${s.month}</td><td>${s.net}</td><td>${s.paid}</td><td>${s.balance}</td><td>${s.balance?`<button class="btn alt" onclick="paySlip('${s.id}',${s.balance})">Pay</button>`:esc(s.receipt||'Paid')}</td></tr>`).join('')}</table></div>`:''}`;
 };
@@ -395,7 +376,6 @@ window.addStaff=async()=>{try{
     assignments:subj?cats.map(c=>({subject:subj,category:c})):[],categories:cats,salaryPackage:$('#stSal').value});
   $('#m').innerHTML=`<p class="ok">Added.${r.login?` Login <b>${esc(r.login.username)}</b> temporary password <b>${esc(r.login.temporaryPassword)}</b> (shown once)`:''}</p>`
     +(r.login?staffSendPanel({name,username:r.login.username,password:r.login.temporaryPassword,mobile,subject:subj,categories:cats}):'');
-  if(r.login)$('#m').scrollIntoView({behavior:'smooth'});
 }catch(e){msg($('#m'),e.message);}};
 window.resetStaffPw=async username=>{try{
   const r=await post('/staff/reset-password',{username});
@@ -403,7 +383,7 @@ window.resetStaffPw=async username=>{try{
   const m=$('#m');
   if(m){m.innerHTML=`<p class="ok">New temporary password created for <b>${esc(r.username)}</b>.</p>`
     +staffSendPanel({name:r.name||s.name||username,username:r.username,password:r.temporaryPassword,mobile:r.mobile||s.mobile||'',subject:r.subject||s.subject||'',categories:r.categories||s.categories||[]});
-    m.scrollIntoView({behavior:'smooth'});}
+    }
   else alert('Username: '+r.username+'\nNew temporary password: '+r.temporaryPassword);
 }catch(e){alert(e.message);}};
 window.makeSlip=async id=>{try{await post('/salary',{staffId:id,month:new Date().toISOString().slice(0,7)});shell();}catch(e){alert(e.message);}};
@@ -964,3 +944,37 @@ window.downloadResultsCsv=()=>{
 };
 window.resetAttempt=async id=>{if(confirm('Remove this attempt so student can attempt again?')){await post('/attempts/reset',{attemptId:id});shell();}};
 boot();
+
+/* ---------- mobile push notifications (top of screen) ---------- */
+const urlB64ToUint8=s=>{const p='='.repeat((4-s.length%4)%4);const b=atob((s+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...b].map(c=>c.charCodeAt(0)));};
+window.enableNotifications=async()=>{
+  try{
+    if(!('Notification' in window)||!('serviceWorker' in navigator)||!('PushManager' in window)){alert('Notifications are not supported in this browser. Please open the LMS in Chrome and add it to the Home screen.');return;}
+    const perm=await Notification.requestPermission();
+    if(perm!=='granted'){alert('Please tap Allow so TAHIR LMS notifications can appear at the top of your mobile.');return;}
+    const reg=await navigator.serviceWorker.ready;
+    const {publicKey}=await api('/push/public-key');
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlB64ToUint8(publicKey)});
+    await post('/push/subscribe',{subscription:sub.toJSON()});
+    const r=await post('/push/test',{});
+    alert('Notifications are ON for this mobile. A test notification has been sent.');
+    const b=$('#notifBtn');if(b)b.textContent='🔔 Notifications ON';
+  }catch(e){alert('Could not enable notifications: '+e.message);}
+};
+let _notifSeen=new Set(),_notifFirst=true,_notifTimer=null;
+async function pollNotifications(){
+  if(!ME)return;
+  try{
+    const d=await api('/notifications');
+    for(const n of d.notifications){
+      if(_notifSeen.has(n.id))continue; _notifSeen.add(n.id);
+      if(!_notifFirst&&'Notification' in window&&Notification.permission==='granted'){
+        const reg=await navigator.serviceWorker.ready.catch(()=>null);
+        if(reg)reg.showNotification(n.title,{body:n.body,icon:'/icons/icon-192.png?v=6',badge:'/icons/icon-192.png?v=6',tag:n.id,data:{url:n.url||'/'}});
+      }
+    }
+    _notifFirst=false;
+  }catch{}
+}
+function startNotificationPolling(){pollNotifications();if(_notifTimer)clearInterval(_notifTimer);_notifTimer=setInterval(pollNotifications,30000);}

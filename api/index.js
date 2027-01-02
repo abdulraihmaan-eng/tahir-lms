@@ -3,6 +3,7 @@
    Roles: principal | teacher | accounts | student.
    Parent mobiles/emails are principal-only and never returned to other roles. */
 const crypto = require('crypto');
+const https = require('https');
 const store = require('../lib/store');
 
 const CATEGORIES = ['MDCAT / NUMS', 'ECAT — Chemistry (Pre-Engineering)', 'ECAT — Computer Science (ICS)'];
@@ -220,6 +221,7 @@ module.exports = async (req, res) => {
         if (!st || st.withdrawn) return err(res, 403, 'Student account is withdrawn/disabled');
       }
       await startSession(res, found);
+      if (found.role !== 'principal') await notifyEvent({ kind:'signin', title:'TAHIR LMS — Sign In', body:(found.name||found.username)+' ('+(found.role==='student'?'Roll '+found.username:found.role)+') signed in to TAHIR LMS.', url:'/', roles:['principal','accounts'] }).catch(()=>{});
       return send(res, 200, { user: publicUser(found) });
     }
     if (path === '/logout' && method === 'POST') {
@@ -605,6 +607,7 @@ module.exports = async (req, res) => {
       const attempt = { id: uid('att'), testId: test.id, testName: test.name, category: test.category, studentId: st.id, rollNumber: st.rollNumber, studentName: st.name, class: st.class, at: now(), ...result };
       await store.put('attempts', attempt);
       await queueMessage(st, `Assalam-o-Alaikum, ${st.name} (Roll ${st.rollNumber}) attempted ${test.name}. Marks: ${result.marks}/${result.total} (Correct ${result.correct}, Wrong ${result.wrong}, Unmarked ${result.unmarked}). — TAHIR Group of Schools, Colleges & Academies`, 'result');
+      await notifyEvent({ kind:'paper', title:'TAHIR LMS — Paper Attempted', body:st.name+' (Roll '+st.rollNumber+') attempted '+test.name+'. Marks: '+result.marks+'/'+result.total+'.', url:'/', roles:['principal','teacher'], studentId:st.id, category:test.category }).catch(()=>{});
       return send(res, 200, { attempt });
     }
     if (path === '/attempts') {
@@ -712,8 +715,10 @@ module.exports = async (req, res) => {
         const id = 'att_' + sha([date, subject, st.id].join('|')).slice(0, 20);
         await store.put('attendance', { id, date, subject, studentId: st.id, rollNumber: st.rollNumber, name: st.name, class: st.class, category: st.category, status: row.status, markedBy: user.username });
         saved++;
-        if (subject === 'General' && ['Absent', 'Leave'].includes(row.status))
+        if (subject === 'General' && ['Absent', 'Leave'].includes(row.status)) {
           await queueMessage(st, `Assalam-o-Alaikum, ${st.name} (Roll ${st.rollNumber}) is marked ${row.status} today (${date}). — TAHIR Group of Schools, Colleges & Academies`, 'attendance');
+          await notifyEvent({ kind:'absent', title:'TAHIR LMS — '+row.status, body:st.name+' (Roll '+st.rollNumber+') is marked '+row.status+' today ('+date+').', url:'/', roles:['principal','accounts','teacher'], studentId:st.id, category:st.category }).catch(()=>{});
+        }
       }
       return send(res, 200, { saved });
     }
@@ -801,6 +806,7 @@ module.exports = async (req, res) => {
       if (!need(['principal'])) return;
       const n = { id: uid('notice'), title: body.title || 'Notice', text: body.text || '', at: now() };
       await store.put('notices', n);
+      await notifyEvent({ kind:'notice', title:'TAHIR LMS — '+n.title, body:n.text, url:'/', roles:['principal','teacher','accounts','student'] }).catch(()=>{});
       return send(res, 200, { notice: n });
     }
     if (path === '/notices/delete' && method === 'POST') {
@@ -826,6 +832,27 @@ module.exports = async (req, res) => {
       const rows = await store.all('loginAlerts');
       rows.sort((a, b) => b.at.localeCompare(a.at));
       return send(res, 200, { alerts: rows.slice(0, 100) });
+    }
+    if (path === '/push/public-key') { if (!need()) return; const k = await vapidKeys(); return send(res, 200, { publicKey: k.publicKey }); }
+    if (path === '/push/subscribe' && method === 'POST') {
+      if (!need()) return;
+      const sub = body.subscription;
+      if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return err(res, 400, 'Invalid notification subscription');
+      const rec = { id: 'push_' + sha(sub.endpoint).slice(0, 32), userId: user.id, role: user.role, studentId: user.studentId || null, assignments: user.assignments || [], subscription: sub, at: now() };
+      await store.put('pushSubs', rec);
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/push/test' && method === 'POST') {
+      if (!need()) return;
+      const n = await notifyEvent({ kind:'test', title:'TAHIR LMS', body:'Notifications are working on this mobile.', url:'/', roles:[user.role], studentId:user.studentId||null, onlyUserId:user.id });
+      return send(res, 200, { ok: true, sent: n });
+    }
+    if (path === '/notifications') {
+      if (!need()) return;
+      let rows = await store.all('notifications');
+      rows = rows.filter(n => audienceMatches(n, { role:user.role, studentId:user.studentId, assignments:user.assignments, userId:user.id }));
+      rows.sort((a,b)=>b.at.localeCompare(a.at));
+      return send(res, 200, { notifications: rows.slice(0,50) });
     }
     if (path === '/dashboard') {
       if (!need(['principal', 'teacher', 'accounts', 'student'])) return;
@@ -872,4 +899,82 @@ async function queueMessage(student, text, kind) {
     parentMobile: student.parentMobile || '', parentEmail: student.parentEmail || '',
     text, sent: false, at: now()
   });
+}
+
+/* ---------- Web Push notifications (top-of-mobile, like banking apps) ----------
+   VAPID keys are generated once and stored only in the private database
+   (meta/vapid); the private key is never sent to any browser or repo. */
+const b64u = buf => Buffer.from(buf).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const fromB64u = s => Buffer.from(String(s).replace(/-/g,'+').replace(/_/g,'/'), 'base64');
+async function vapidKeys() {
+  let rec = await store.get('meta', 'vapid');
+  if (rec && rec.publicKey && rec.privateJwk) return rec;
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pubJwk = publicKey.export({ format:'jwk' });
+  const raw = Buffer.concat([Buffer.from([4]), fromB64u(pubJwk.x), fromB64u(pubJwk.y)]);
+  rec = { id:'vapid', publicKey: b64u(raw), privateJwk: privateKey.export({ format:'jwk' }), createdAt: now() };
+  await store.put('meta', rec);
+  return rec;
+}
+function audienceMatches(n, who) {
+  if (n.onlyUserId) return who.userId === n.onlyUserId;
+  if (who.role === 'principal') return true;
+  if (who.role === 'student') return (n.roles||[]).includes('student') && (!n.studentId || n.studentId === who.studentId);
+  if (who.role === 'teacher') return (n.roles||[]).includes('teacher') && (!n.category || (who.assignments||[]).some(a => normCategory(a.category) === n.category));
+  return (n.roles||[]).includes(who.role);
+}
+function hkdf(salt, ikm, info, len) {
+  const prk = crypto.createHmac('sha256', salt).update(ikm).digest();
+  let out = Buffer.alloc(0), t = Buffer.alloc(0);
+  for (let i = 1; out.length < len; i++) { t = crypto.createHmac('sha256', prk).update(Buffer.concat([t, info, Buffer.from([i])])).digest(); out = Buffer.concat([out, t]); }
+  return out.slice(0, len);
+}
+function encryptPush(sub, payloadText) {
+  const uaPublic = fromB64u(sub.keys.p256dh), authSecret = fromB64u(sub.keys.auth);
+  const ecdh = crypto.createECDH('prime256v1'); ecdh.generateKeys();
+  const asPublic = ecdh.getPublicKey();
+  const shared = ecdh.computeSecret(uaPublic);
+  const salt = crypto.randomBytes(16);
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic]);
+  const ikm = hkdf(authSecret, shared, keyInfo, 32);
+  const cek = hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const plain = Buffer.concat([Buffer.from(payloadText), Buffer.from([2])]);
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  const header = Buffer.alloc(21); salt.copy(header, 0); header.writeUInt32BE(4096, 16); header[20] = asPublic.length;
+  return Buffer.concat([header, asPublic, encrypted]);
+}
+async function sendPush(sub, payload) {
+  const keys = await vapidKeys();
+  const aud = new URL(sub.endpoint).origin;
+  const jwtHead = b64u(JSON.stringify({ typ:'JWT', alg:'ES256' }));
+  const jwtBody = b64u(JSON.stringify({ aud, exp: Math.floor(Date.now()/1000) + 12*3600, sub:'mailto:tfsedupk@gmail.com' }));
+  const signingInput = jwtHead + '.' + jwtBody;
+  const priv = crypto.createPrivateKey({ key: keys.privateJwk, format:'jwk' });
+  const sig = crypto.sign('sha256', Buffer.from(signingInput), { key: priv, dsaEncoding:'ieee-p1363' });
+  const body = encryptPush(sub, JSON.stringify(payload));
+  return new Promise(resolve => {
+    const u = new URL(sub.endpoint);
+    const req = https.request({ hostname:u.hostname, path:u.pathname+u.search, method:'POST', headers:{
+      'Content-Type':'application/octet-stream', 'Content-Length':body.length,
+      'Content-Encoding':'aes128gcm', 'TTL':'86400', 'Urgency':'high',
+      'Authorization':'vapid t=' + signingInput + '.' + b64u(sig) + ', k=' + keys.publicKey } },
+      r => { r.resume(); r.on('end', () => resolve(r.statusCode)); });
+    req.on('error', () => resolve(0)); req.end(body);
+  });
+}
+async function notifyEvent(ev) {
+  const n = { id: uid('notif'), kind: ev.kind||'info', title: ev.title||'TAHIR LMS', body: ev.body||'', url: ev.url||'/',
+    roles: ev.roles||['principal'], studentId: ev.studentId||null, category: ev.category||null, onlyUserId: ev.onlyUserId||null, at: now() };
+  await store.put('notifications', n);
+  const subs = await store.all('pushSubs');
+  let sent = 0;
+  for (const rec of subs) {
+    if (!audienceMatches(n, { role:rec.role, studentId:rec.studentId, assignments:rec.assignments, userId:rec.userId })) continue;
+    const code = await sendPush(rec.subscription, { title:n.title, body:n.body, url:n.url, tag:n.id }).catch(()=>0);
+    if (code === 404 || code === 410) await store.del('pushSubs', rec.id);
+    else if (code >= 200 && code < 300) sent++;
+  }
+  return sent;
 }
