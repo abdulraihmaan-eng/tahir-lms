@@ -871,9 +871,18 @@ window._dbPairs=()=>{
 window.dbSearch=async(testId,category)=>{
   const pairs=window._dbPairs();
   const d=await api(`/mcqs/search?category=${encodeURIComponent(category)}&subject=${encodeURIComponent($('#dSubj').value)}&pairs=${encodeURIComponent(JSON.stringify(pairs))}&q=${encodeURIComponent($('#dQ').value)}&limit=${$('#dLimit').value}`);
-  $('#dList').innerHTML=`<p class="muted">${d.total} MCQs found (showing ${d.mcqs.length}). Tick and copy. <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=true)">Select all shown</button></p>
-  ${d.mcqs.map(m=>`<label style="display:block;font-weight:400"><input type="checkbox" class="dbpick" value="${m.id}" style="width:auto">
-   <b>${esc(m.subject)}</b> · ${esc(chapLabel(m.chapter))} · ${esc(m.topic)}<br>${qesc(m.question)}</label>`).join('')}
+  // Group by subject/chapter/topic: heading once per topic, then simple
+  // numbered statements with options (no repeated chapter/topic per MCQ).
+  const groups=[]; const gmap=new Map();
+  d.mcqs.forEach(m=>{const k=[m.subject,m.chapter,m.topic].join('\0');
+    if(!gmap.has(k)){const g={subject:m.subject,chapter:m.chapter,topic:m.topic,items:[]};gmap.set(k,g);groups.push(g);}
+    gmap.get(k).items.push(m);});
+  $('#dList').innerHTML=`<p class="muted">${d.total} MCQs found (showing ${d.mcqs.length}). Tick the MCQs to copy. <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=true)">Select all shown</button> <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=false)">Clear selection</button></p>
+  ${groups.map(g=>`<div class="db-group"><h4 class="db-group-head">${esc(g.subject)} · ${esc(chapLabel(g.chapter))} · ${esc(g.topic)} <span class="pick-count">${g.items.length} MCQs</span></h4>
+  ${g.items.map((m,i)=>`<label class="db-mcq"><input type="checkbox" class="dbpick" value="${m.id}">
+   <span class="db-mcq-body"><span class="db-q"><b>${i+1}.</b> ${qesc(m.question)}</span>
+   <span class="db-opts">${['A','B','C','D'].map(k=>`<span><b>${k})</b> ${qesc((m.options||{})[k]||'')}</span>`).join('')}</span>
+   ${m.correctAnswer?`<span class="db-ans">Correct: ${esc(m.correctAnswer)}</span>`:''}</span></label>`).join('')}</div>`).join('')||'<p class="muted">No MCQs found.</p>'}
   <button class="btn" onclick="dbCopy('${testId}')">Copy ticked MCQs into test</button><div id="m4"></div>`;
 };
 window.dbCopy=async testId=>{

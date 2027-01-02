@@ -80,3 +80,16 @@ u{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:
 .stat-link:active{transform:scale(.98)}
 .stat-link small{display:block;margin-top:4px;color:#047857;font-weight:700;font-size:12px}
 .card.flash{outline:3px solid #059669;outline-offset:2px}
+
+/* --- Select from Database: grouped simple MCQ list (v24) --- */
+.db-group{margin:14px 0}
+.db-group-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:9px;padding:8px 10px;margin:0 0 8px;font-size:14px}
+.db-mcq{display:flex;gap:9px;align-items:flex-start;font-weight:400;padding:9px 10px;border:1px solid #e5e7eb;border-radius:9px;margin:0 0 7px;cursor:pointer}
+.db-mcq:has(input:checked){background:#d1fae5;border-color:#6ee7b7}
+.db-mcq input{width:auto;flex:0 0 auto;margin-top:3px}
+.db-mcq-body{flex:1;min-width:0}
+.db-q{display:block;line-height:1.45}
+.db-opts{display:grid;grid-template-columns:1fr 1fr;gap:3px 16px;margin-top:5px;color:#374151;font-size:13.5px;line-height:1.4}
+.db-ans{display:block;margin-top:4px;color:#047857;font-size:12.5px;font-weight:700}
+html.view-mobile .db-opts{grid-template-columns:1fr}
+@media(max-width:640px){.db-opts{grid-template-columns:1fr}}
