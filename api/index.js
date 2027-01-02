@@ -110,10 +110,26 @@ function grade(mcqs, answers) {
     for (const [bag, key] of [[bySubject, m.subject], [byTopic, m.topic]]) {
       bag[key] = bag[key] || { total: 0, correct: 0 }; bag[key].total++; if (status === 'correct') bag[key].correct++;
     }
-    return { mcqId: m.id, subject: m.subject, chapter: m.chapter, topic: m.topic, question: m.question, options: m.options, given, correctAnswer: m.correct, status, hint: m.hint, explanation: m.explanation };
+    return { mcqId: m.id, subject: m.subject, chapter: m.chapter, topic: m.topic, question: m.question, options: m.options, given, correctAnswer: m.correct, status, hint: m.hint || '', explanation: m.explanation || '' };
   });
   return { total: mcqs.length, correct, wrong, unmarked, marks: correct, bySubject, byTopic, detail };
 }
+/* Hints/explanations are shown to students only AFTER an attempt (result, solved
+   paper and practice review). Older attempts may have been stored before a hint
+   was added to the MCQ, so fill any missing hint/explanation from the bank. */
+async function withHints(attempt) {
+  if (!attempt || !Array.isArray(attempt.detail)) return attempt;
+  const detail = [];
+  for (const d of attempt.detail) {
+    if ((!d.hint || !d.explanation) && d.mcqId) {
+      const m = await store.get('mcqs', d.mcqId).catch(() => null);
+      if (m) detail.push({ ...d, hint: d.hint || m.hint || '', explanation: d.explanation || m.explanation || '' });
+      else detail.push({ ...d, hint: d.hint || '', explanation: d.explanation || '' });
+    } else detail.push({ ...d, hint: d.hint || '', explanation: d.explanation || '' });
+  }
+  return { ...attempt, detail };
+}
+
 async function feeLock(studentId) {
   const student = await store.get('students', studentId);
   if (!student || student.practiceOverride) return { locked: false };
@@ -398,6 +414,13 @@ module.exports = async (req, res) => {
       rows.sort((a, b) => b.at.localeCompare(a.at));
       return send(res, 200, { attempts: rows.map(a => ({ ...a, detail: undefined })) });
     }
+    if (path === '/practice/review') {
+      if (!need(['student', 'principal'])) return;
+      const a = await store.get('practiceAttempts', url.searchParams.get('id'));
+      if (!a) return err(res, 404, 'Practice attempt not found');
+      if (user.role === 'student' && a.studentId !== user.studentId) return err(res, 403, 'Not your practice attempt');
+      return send(res, 200, { attempt: await withHints(a) }); // on-screen review with hints; no download for practice
+    }
 
     /* ---------- scheduled tests R:1, R:2 ... ---------- */
     if (path === '/tests' && method === 'POST') {
@@ -565,7 +588,7 @@ module.exports = async (req, res) => {
       if (user.role === 'student' && a.studentId !== user.studentId) return err(res, 403, 'Not your paper');
       if (user.role === 'accounts') return err(res, 403, 'Not allowed');
       if (user.role === 'teacher' && !(user.assignments || []).some(x => normCategory(x.category) === a.category)) return err(res, 403, 'Not your category');
-      return send(res, 200, { attempt: a }); // client prints/downloads solved paper with key + hint
+      return send(res, 200, { attempt: await withHints(a) }); // client prints/downloads solved paper with key + hint
     }
     if (path === '/attempts/reset' && method === 'POST') {
       if (!need(['principal'])) return;

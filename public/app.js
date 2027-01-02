@@ -727,15 +727,18 @@ function runTest(mcqs,student,submit,scheduled){
   }
   show();
 }
-function showResult(a,scheduled){
-  const run=$('#run')||app;
+/* Hint + explanation are shown only after the attempt, in the result / review. */
+const hintHtml=d=>`${d.hint?`<div class="hint-box"><b>💡 Hint:</b> ${qesc(d.hint)}</div>`:''}${d.explanation?`<div class="exp-box"><b>Explanation:</b> ${qesc(d.explanation)}</div>`:''}`;
+function showResult(a,scheduled,target){
+  const run=target||$('#run')||app;
   run.innerHTML=`<div class="card"><h2>Result: ${a.marks}/${a.total}</h2>
   <p>Correct ${a.correct} · Wrong ${a.wrong} · Unmarked ${a.unmarked}</p>
   <p>${Object.entries(a.bySubject||{}).map(([s,x])=>`${esc(s)}: ${x.correct}/${x.total}`).join(' · ')}</p>
+  <p class="muted">Review each question below. The hint and explanation are shown after the attempt.</p>
   ${scheduled?`<button class="btn noprint" onclick="printSolved('${a.id}')">Download / Print Solved Paper</button>`:'<p class="muted">Practice review is on screen only — no download.</p>'}
   ${a.detail.map((d,i)=>`<div class="card ${d.status}"><b>Q${i+1}. ${qesc(d.question)}</b><br>
     Your answer: ${d.given||'Unmarked'} · Correct: ${d.correctAnswer} (${qesc(d.options[d.correctAnswer])})<br>
-    ${d.hint?`Hint: ${qesc(d.hint)}<br>`:''}${d.explanation?qesc(d.explanation):''}</div>`).join('')}
+    ${hintHtml(d)}</div>`).join('')}
   ${scheduled?`<div class="card"><h3>Answer Key</h3><p>${a.detail.map((d,i)=>`${i+1}-${d.correctAnswer}`).join(' · ')}</p></div>`:''}
   </div>`;
   run.scrollIntoView();
@@ -743,10 +746,10 @@ function showResult(a,scheduled){
 window.printSolved=async id=>{
   const d=await api('/attempts/solved?id='+encodeURIComponent(id));const a=d.attempt;
   const w=window.open('','_blank');
-  w.document.write(`<html><head><title>Solved Paper</title><style>body{font-family:sans-serif}.wrong{background:#fee}.unmarked{background:#ffe}div{padding:8px;border-bottom:1px solid #ccc}</style></head><body>
+  w.document.write(`<html><head><title>Solved Paper</title><style>body{font-family:sans-serif}.wrong{background:#fee}.unmarked{background:#ffe}div{padding:8px;border-bottom:1px solid #ccc}.hint-box{background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;margin-top:6px}.exp-box{background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;margin-top:6px}</style></head><body>
   <h2>TAHIR LMS — Solved Paper</h2><p>${esc(a.testName)} · ${esc(a.studentName)} Roll ${esc(a.rollNumber)} · Marks ${a.marks}/${a.total}</p>
   ${a.detail.map((x,i)=>`<div class="${x.status}"><b>Q${i+1}. ${qesc(x.question)}</b><br>A) ${qesc(x.options.A)} B) ${qesc(x.options.B)} C) ${qesc(x.options.C)} D) ${qesc(x.options.D)}<br>
-  Your answer: ${x.given||'Unmarked'} · Correct: ${x.correctAnswer}<br>${x.hint?'Hint: '+qesc(x.hint)+'<br>':''}${qesc(x.explanation||'')}</div>`).join('')}
+  Your answer: ${x.given||'Unmarked'} · Correct: ${x.correctAnswer}${hintHtml(x)}</div>`).join('')}
   <h3>Answer Key</h3><p>${a.detail.map((x,i)=>`${i+1}-${x.correctAnswer}`).join(' · ')}</p>
   <script>window.print()<\/script></body></html>`);
   w.document.close();
@@ -762,10 +765,11 @@ VIEWS.results=async v=>{
   ${ME.role==='principal'?`<button class="btn warn" onclick="resetAttempt('${a.id}')">Reset attempt</button>`:''}</td></tr>`).join('')}</table></div>`;
   if(ME.role==='student'){
     const p=await api('/practice/history');
-    h+=`<div class="card"><h3>Practice history</h3>${p.attempts.map(a=>`<p>${esc(a.at.slice(0,10))} — ${a.marks}/${a.total} (Correct ${a.correct}, Wrong ${a.wrong}, Unmarked ${a.unmarked})</p>`).join('')||'<p class="muted">No practice yet</p>'}</div>`;
+    h+=`<div class="card"><h3>Practice history</h3><p class="muted">Open Review to see the correct answers with hints and explanations.</p>${p.attempts.map(a=>`<p>${esc(a.at.slice(0,10))} — ${a.marks}/${a.total} (Correct ${a.correct}, Wrong ${a.wrong}, Unmarked ${a.unmarked}) <button class="btn alt" onclick="reviewPractice('${a.id}')">Review with Hints</button></p>`).join('')||'<p class="muted">No practice yet</p>'}</div><div id="practiceReview"></div>`;
   }
   v.innerHTML=h;
 };
+window.reviewPractice=async id=>{const el=$('#practiceReview');try{el.innerHTML='<div class="card">Loading review…</div>';const d=await api('/practice/review?id='+encodeURIComponent(id));showResult(d.attempt,false,el);}catch(e){el.innerHTML=`<div class="card"><p class="err">${esc(e.message)}</p></div>`;}};
 window.filterResults=()=>{const q=($('#rSearch').value||'').toLowerCase();document.querySelectorAll('[data-result-search]').forEach(tr=>tr.style.display=tr.dataset.resultSearch.includes(q)?'':'none');};
 window.downloadResultsCsv=()=>{
   const rows=[['Test','Category','Roll','Student','Class','Marks','Total','Correct','Wrong','Unmarked','Date']];
