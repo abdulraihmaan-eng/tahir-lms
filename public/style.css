@@ -105,3 +105,10 @@ button.btn:disabled{opacity:.6;cursor:wait}
 html.view-mobile .notif-student-list{height:260px}
 
 .btn.danger{background:#b3261e;color:#fff;border-color:#b3261e}
+
+/* --- Timer selection (v27) --- */
+.timer-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:end;margin:8px 0 12px}
+.timer-bar label{font-size:13.5px}
+.timer-bar select{width:auto;min-width:170px;margin:2px 0 0}
+.db-timer{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;color:#374151}
+.db-timer select{width:auto;padding:5px 8px;margin:0;font-size:13.5px}

@@ -792,16 +792,43 @@ window.deleteTest=async id=>{
     }else alert(e.message);
   }
 };
+/* ---- Timer selection (seconds per MCQ) ---- */
+const TIMER_PRESETS=[15,20,30,40,45,60,90,120,180,240,300];
+const timerLabel=n=>n>=60&&n%60===0?`${n} seconds (${n/60} minute${n===60?'':'s'})`:`${n} seconds`;
+const timerOptions=(current,keepLabel)=>{
+  const vals=[...new Set([...TIMER_PRESETS,parseInt(current)].filter(n=>Number.isFinite(n)&&n>=15&&n<=600))].sort((a,b)=>a-b);
+  return (keepLabel?`<option value="">${esc(keepLabel)}</option>`:'')+vals.map(n=>`<option value="${n}" ${String(n)===String(current)?'selected':''}>${timerLabel(n)}</option>`).join('');
+};
 window.viewPaper=async id=>{
   const d=await api('/tests/mcqs?testId='+encodeURIComponent(id));
   const counts={}; d.mcqs.forEach(m=>counts[m.subject]=(counts[m.subject]||0)+1);
   $('#work').innerHTML=`<div class="card"><h3>${esc(d.test.name)} — ${d.total} MCQs in paper</h3>
   <p><b>Subject-wise:</b> ${Object.entries(counts).map(([k,v])=>esc(k)+': '+v).join(' · ')||'No MCQs yet'}</p>
+  <div class="timer-bar"><label>Timer for all MCQs in this paper
+  <select id="paperTimer">${timerOptions(60)}</select></label>
+  <label>Apply to <select id="paperTimerSubject"><option value="">All subjects</option>${Object.keys(counts).map(k=>`<option>${esc(k)}</option>`).join('')}</select></label>
+  <button class="btn" onclick="applyPaperTimer('${id}')">Apply Timer</button>
+  <span class="muted">For example, select Biology and 40 seconds. A single MCQ's timer can also be changed below.</span><div id="timerMsg"></div></div>
   ${d.mcqs.map((m,i)=>`<div class="card"><b>Q${i+1}. ${esc(m.subject)} · ${esc(m.chapter)} · ${esc(m.topic)}</b>
   <p>${qesc(m.question)}</p><p>A) ${qesc(m.options.A)}<br>B) ${qesc(m.options.B)}<br>C) ${qesc(m.options.C)}<br>D) ${qesc(m.options.D)}</p>
-  <p class="ok"><b>Correct: ${esc(m.correctAnswer)}</b> · Timer ${m.timerSeconds}s</p>
-  <button class="btn alt" onclick="removePaperMcq('${m.id}','${id}')">Remove from paper</button></div>`).join('')||'<p>No MCQs added yet.</p>'}</div>`;
+  <p class="ok"><b>Correct: ${esc(m.correctAnswer)}</b></p>
+  <div class="timer-bar"><label>Timer <select id="timer-${m.id}">${timerOptions(m.timerSeconds||60)}</select></label>
+  <button class="btn alt" onclick="changeMcqTimer('${m.id}','${id}')">Change Timer</button>
+  <button class="btn alt" onclick="removePaperMcq('${m.id}','${id}')">Remove from paper</button></div></div>`).join('')||'<p>No MCQs added yet.</p>'}</div>`;
   $('#work').scrollIntoView();
+};
+window.changeMcqTimer=async(mcqId,testId)=>{
+  const v=$('#timer-'+mcqId).value;
+  try{const r=await post('/tests/mcq-timer',{mcqId,timerSeconds:v});
+    alert('Timer changed to '+timerLabel(r.timerSeconds)+'.');viewPaper(testId);}
+  catch(e){alert(e.message);}
+};
+window.applyPaperTimer=async testId=>{
+  const v=$('#paperTimer').value, subject=$('#paperTimerSubject').value;
+  if(!confirm('Set timer to '+timerLabel(parseInt(v))+' for '+(subject?subject+' MCQs':'all MCQs')+' in this paper?'))return;
+  try{const r=await post('/tests/mcqs-timer',{testId,timerSeconds:v,subject});
+    alert('Timer updated for '+r.updated+' MCQ(s).');viewPaper(testId);}
+  catch(e){alert(e.message);}
 };
 window.removePaperMcq=async(mcqId,testId)=>{if(confirm('Remove this MCQ from paper?')){await post('/tests/remove-mcq',{mcqId});viewPaper(testId);}};
 window.createTest=async()=>{try{await post('/tests',{category:$('#tCat').value,round:$('#tRound').value||'R:1',opensAt:fromPktInput($('#tOpen').value),closesAt:fromPktInput($('#tClose').value)});shell();}catch(e){msg($('#m'),e.message);}};
@@ -941,7 +968,7 @@ window.manualMcq=testId=>{
   <textarea id="qText" placeholder="Question (equations between $ signs, e.g. $E=mc^{2}$)"></textarea>
   <div class="row"><input id="qA" placeholder="Option A"><input id="qB" placeholder="Option B"><input id="qC" placeholder="Option C"><input id="qD" placeholder="Option D"></div>
   <div class="row"><select id="qAns"><option>A</option><option>B</option><option>C</option><option>D</option></select>
-  <input id="qTimer" type="number" placeholder="Timer seconds (60 / Maths Physics 120)"></div>
+  <label>Timer <select id="qTimer">${timerOptions('','Automatic (60 seconds / Mathematics and Physics 120 seconds)')}</select></label></div>
   <input id="qHint" placeholder="Hint"><textarea id="qExp" placeholder="Explanation"></textarea>
   <button class="btn" onclick="saveManualMcq('${testId||''}')">Save MCQ</button><div id="m3"></div></div>`;
   $('#work').scrollIntoView();
@@ -1086,16 +1113,31 @@ window.dbSearch=async(testId,category)=>{
     if(!gmap.has(k)){const g={subject:m.subject,chapter:m.chapter,topic:m.topic,items:[]};gmap.set(k,g);groups.push(g);}
     gmap.get(k).items.push(m);});
   $('#dList').innerHTML=`<p class="muted">${d.total} MCQs found (showing ${d.mcqs.length}). Tick the MCQs to copy. <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=true)">Select all shown</button> <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=false)">Clear selection</button></p>
+  <div class="timer-bar"><label>Timer for ticked MCQs
+  <select id="dTimer" onchange="applyDbTimer()">${timerOptions('','Keep each MCQ\'s original timer')}</select></label>
+  <span class="muted">For example, tick the Biology MCQs and select 40 seconds. Each MCQ's timer can also be changed individually below before copying.</span></div>
   ${groups.map(g=>`<div class="db-group"><h4 class="db-group-head">${esc(g.subject)} · ${esc(chapLabel(g.chapter))} · ${esc(g.topic)} <span class="pick-count">${g.items.length} MCQs</span></h4>
   ${g.items.map((m,i)=>`<label class="db-mcq"><input type="checkbox" class="dbpick" value="${m.id}">
    <span class="db-mcq-body"><span class="db-q"><b>${i+1}.</b> ${qesc(m.question)}</span>
    <span class="db-opts">${['A','B','C','D'].map(k=>`<span><b>${k})</b> ${qesc((m.options||{})[k]||'')}</span>`).join('')}</span>
-   ${m.correctAnswer?`<span class="db-ans">Correct: ${esc(m.correctAnswer)}</span>`:''}</span></label>`).join('')}</div>`).join('')||'<p class="muted">No MCQs found.</p>'}
+   ${m.correctAnswer?`<span class="db-ans">Correct: ${esc(m.correctAnswer)}</span>`:''}
+   <span class="db-timer">Timer <select class="dbtimer" data-id="${m.id}" onclick="event.preventDefault();event.stopPropagation()">${timerOptions(m.timerSeconds||60)}</select></span>
+   </span></label>`).join('')}</div>`).join('')||'<p class="muted">No MCQs found.</p>'}
   <button class="btn" onclick="dbCopy('${testId}')">Copy ticked MCQs into test</button><div id="m4"></div>`;
+};
+window.applyDbTimer=()=>{
+  const v=$('#dTimer').value; if(!v)return;
+  const ticked=[...document.querySelectorAll('.dbpick:checked')].map(x=>x.value);
+  document.querySelectorAll('.dbtimer').forEach(sel=>{
+    if(!ticked.length||ticked.includes(sel.dataset.id))sel.value=v;
+  });
 };
 window.dbCopy=async testId=>{
   const ids=[...document.querySelectorAll('.dbpick:checked')].map(x=>x.value);
-  try{const r=await post('/tests/copy-mcqs',{testId,mcqIds:ids});msg($('#m4'),`Copied ${r.copied}, skipped ${r.skipped}`,true);setTimeout(shell,900);}
+  if(!ids.length)return msg($('#m4'),'Please tick at least one MCQ to copy.');
+  const timers={};
+  document.querySelectorAll('.dbtimer').forEach(sel=>{if(ids.includes(sel.dataset.id))timers[sel.dataset.id]=sel.value;});
+  try{const r=await post('/tests/copy-mcqs',{testId,mcqIds:ids,timers});msg($('#m4'),`Copied ${r.copied}, skipped ${r.skipped}`,true);setTimeout(shell,900);}
   catch(e){msg($('#m4'),e.message);}
 };
 

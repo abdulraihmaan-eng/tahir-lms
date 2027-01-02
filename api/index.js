@@ -115,6 +115,14 @@ function normMcq(m, source) {
   };
 }
 const mcqForStudent = m => ({ id: m.id, subject: m.subject, chapter: m.chapter, topic: m.topic, question: m.question, options: m.options, timerSeconds: m.timerSeconds });
+/* Timer selection: any whole number of seconds from 15 to 600 (presets in the
+   UI include 40 seconds, e.g. for Biology, up to 5 minutes). Returns null for
+   an empty value (keep the MCQ's existing timer) and undefined if invalid. */
+function validTimer(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = parseInt(v);
+  return (Number.isFinite(n) && n >= 15 && n <= 600) ? n : undefined;
+}
 function grade(mcqs, answers) {
   let correct = 0, wrong = 0, unmarked = 0; const bySubject = {}, byTopic = {};
   const detail = mcqs.map(m => {
@@ -576,17 +584,58 @@ module.exports = async (req, res) => {
       await store.del('mcqs', m.id);
       return send(res, 200, { ok: true });
     }
+    if (path === '/tests/mcq-timer' && method === 'POST') { // change one paper MCQ's timer
+      if (!need(['principal', 'teacher'])) return;
+      const timerSeconds = validTimer(body.timerSeconds);
+      if (!timerSeconds) return err(res, 400, 'Please select a valid timer between 15 and 600 seconds.');
+      const m = await store.get('mcqs', body.mcqId);
+      if (!m || !m.testId) return err(res, 404, 'MCQ not found in paper');
+      const test = await store.get('tests', m.testId);
+      if (!test || !teacherCan(user, m.subject, test.category)) return err(res, 403, 'Not your subject');
+      let updated = 0;
+      // Keep the same MCQ in the same round's other categories on the same timer.
+      const roundTests = (await store.all('tests')).filter(t => t.round === test.round);
+      for (const t of roundTests) {
+        if (!teacherCan(user, m.subject, t.category)) continue;
+        for (const row of await store.all('mcqs', { testId: t.id })) {
+          if (row.question === m.question) { await store.put('mcqs', { ...row, timerSeconds }); updated++; }
+        }
+      }
+      return send(res, 200, { ok: true, timerSeconds, updated });
+    }
+    if (path === '/tests/mcqs-timer' && method === 'POST') { // bulk timer for a paper (all, or one subject)
+      if (!need(['principal', 'teacher'])) return;
+      const timerSeconds = validTimer(body.timerSeconds);
+      if (!timerSeconds) return err(res, 400, 'Please select a valid timer between 15 and 600 seconds.');
+      const test = await store.get('tests', body.testId);
+      if (!test) return err(res, 404, 'Test not found');
+      if (!canManageTest(user, test)) return err(res, 403, 'Not your category');
+      const subject = String(body.subject || '').trim();
+      let updated = 0, skipped = 0;
+      for (const row of await store.all('mcqs', { testId: test.id })) {
+        if (subject && row.subject !== subject) continue;
+        if (!teacherCan(user, row.subject, test.category)) { skipped++; continue; }
+        await store.put('mcqs', { ...row, timerSeconds }); updated++;
+      }
+      return send(res, 200, { ok: true, timerSeconds, updated, skipped });
+    }
     if (path === '/tests/copy-mcqs' && method === 'POST') {
       if (!need(['principal', 'teacher'])) return;
       const test = await store.get('tests', body.testId);
       if (!test) return err(res, 404, 'Test not found');
+      const bulkTimer = validTimer(body.timerSeconds);
+      if (bulkTimer === undefined) return err(res, 400, 'Please select a valid timer between 15 and 600 seconds.');
+      const timers = (body.timers && typeof body.timers === 'object') ? body.timers : {};
       let copied = 0, skipped = 0, synced = 0;
       const inTest = new Set((await store.all('mcqs', { testId: test.id })).map(m => m.question));
       for (const id of body.mcqIds || []) {
         const m = await store.get('mcqs', id);
         if (!m || inTest.has(m.question)) { skipped++; continue; }
         if (!teacherCan(user, m.subject, test.category)) { skipped++; continue; }
-        const doc = { ...m, id: uid('mcq'), testId: test.id, categories: [test.category], source: 'scheduled', createdBy: user.id };
+        const ownTimer = validTimer(timers[id]);
+        if (ownTimer === undefined) { skipped++; continue; }
+        const doc = { ...m, id: uid('mcq'), testId: test.id, categories: [test.category], source: 'scheduled', createdBy: user.id,
+          timerSeconds: ownTimer ?? bulkTimer ?? m.timerSeconds ?? 60 };
         await store.put('mcqs', doc);
         synced += await syncMcqSameRound(doc, test, user);
         copied++;
