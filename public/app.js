@@ -162,11 +162,152 @@ VIEWS.past=v=>{v.innerHTML=`<div class="card"><h2>MDCAT Syllabus — download</h
 <table>${PAST.map(p=>`<tr><td>${p[0]}</td><td><a href="/past-papers/${p[1]}" download>Download PDF</a></td></tr>`).join('')}</table></div>`;};
 VIEWS.notices=async v=>{
   const n=await api('/notices');
-  v.innerHTML=`<div class="card"><h2>Notices</h2>${n.notices.map(x=>`<p><b>${esc(x.title)}</b><br>${esc(x.text)}<br><span class="muted">${esc(x.at.slice(0,10))}</span> ${ME.role==='principal'?`<button class="btn alt" onclick="deleteNotice('${x.id}')">Delete notice</button>`:''}</p>`).join('')||'No notices'}
-  ${ME.role==='principal'?`<h3>New notice</h3><input id="nt" placeholder="Title"><textarea id="nx" placeholder="Text"></textarea><button class="btn" onclick="addNotice()">Publish notice</button><div id="m"></div>`:''}</div>`;
+  let mine=[];
+  try{mine=(await api('/notifications')).notifications||[];}catch{}
+  const targeted=mine.filter(x=>x.kind==='selected');
+  let h='';
+  if(ME.role==='principal'){
+    const d=await api('/students'); window._students=d.students;
+    const today=new Date(); const localDate=new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    h+=`<div class="card" id="sendNotificationCard"><h2>🔔 Send Notification to Selected Students</h2>
+    <p class="muted">Select students below, type the notification, then tap <b>Send Notification</b>. It will appear at the top of the selected students' mobiles, like a banking-app notification. Students must tap <b>Enable Notifications → Allow</b> once on their mobile.</p>
+    <h3>1. Select students</h3>
+    <div class="row">
+      <button class="btn alt" onclick="quickSelectStudents('all')">Select All Active</button>
+      <button class="btn alt" onclick="quickSelectStudents('category','MDCAT / NUMS')">Select All MDCAT / NUMS</button>
+      <button class="btn alt" onclick="quickSelectStudents('category','ECAT — Chemistry (Pre-Engineering)')">Select All ECAT Chemistry</button>
+      <button class="btn alt" onclick="quickSelectStudents('category','ECAT — Computer Science (ICS)')">Select All ECAT ICS</button>
+      <button class="btn alt" onclick="quickSelectStudents('year','First Year')">Select All First Year</button>
+      <button class="btn alt" onclick="quickSelectStudents('year','Second Year')">Select All Second Year</button>
+    </div>
+    <h3>Select by attendance</h3>
+    <div class="row">
+      <label>Date<input id="notifAttDate" type="date" value="${localDate}" onchange="loadNotifAttendance()"></label>
+      <label>Subject<select id="notifAttSubject" onchange="loadNotifAttendance()"><option>General</option>${SUBJS.map(x=>`<option>${x}</option>`).join('')}</select></label>
+    </div>
+    <div class="row">
+      <button class="btn" onclick="quickSelectAttendance('Present')">Select All Present</button>
+      <button class="btn warn" onclick="quickSelectAttendance('Absent')">Select All Absent</button>
+      <button class="btn alt" onclick="quickSelectAttendance('Leave')">Select All Leave</button>
+      <button class="btn alt" onclick="clearNotifSelection()">Clear Selection</button>
+    </div>
+    <p class="muted" id="notifAttCount">Loading attendance…</p>
+    <input id="notifStudentSearch" type="search" placeholder="Search student by name, roll number, class or category" oninput="renderNotifStudentList()">
+    <div class="notif-student-list" id="notifStudentList"></div>
+    <p><b id="notifSelectedCount">0 students selected</b> <span class="muted" id="notifEnabledCount"></span></p>
+    <h3>2. Type notification</h3>
+    <label>Title<input id="notifTitle" value="TAHIR LMS" maxlength="80"></label>
+    <label>Message<textarea id="notifBody" rows="4" maxlength="500" placeholder="Type your notification here…"></textarea></label>
+    <button class="btn" id="sendNotifBtn" onclick="sendSelectedNotification('notifTitle','notifBody','notifResult','sendNotifBtn')">🔔 Send Notification</button>
+    <div id="notifResult"></div>
+    <div id="sentNotifHistory"></div></div>`;
+  }
+  if(targeted.length)h+=`<div class="card"><h2>My Notifications</h2>${targeted.map(x=>`<p><b>${esc(x.title)}</b><br>${esc(x.body)}<br><span class="muted">${esc(String(x.at||'').slice(0,16).replace('T',' '))}</span></p>`).join('')}</div>`;
+  h+=`<div class="card"><h2>Notices</h2>${n.notices.map(x=>`<p><b>${esc(x.title)}</b><br>${esc(x.text)}<br><span class="muted">${esc(x.at.slice(0,10))}</span> ${ME.role==='principal'?`<button class="btn alt" onclick="deleteNotice('${x.id}')">Delete notice</button>`:''}</p>`).join('')||'No notices'}
+  ${ME.role==='principal'?`<h3>New notice for everyone</h3><input id="nt" placeholder="Title"><textarea id="nx" placeholder="Text"></textarea><button class="btn" onclick="addNotice()">Publish notice</button><div id="m"></div>`:''}</div>`;
+  v.innerHTML=h;
+  if(ME.role==='principal'){renderNotifStudentList();loadNotifAttendance();loadSentNotifHistory();}
 };
 window.addNotice=async()=>{try{await post('/notices',{title:$('#nt').value,text:$('#nx').value});shell();}catch(e){msg($('#m'),e.message);}};
 window.deleteNotice=async id=>{if(confirm('Delete this notice?')){await post('/notices/delete',{id});shell();}};
+
+
+/* ---------- targeted push notifications to selected students (v25) ---------- */
+window._notifSelected=window._notifSelected||new Set();
+window._notifAttendance=[];
+const notifStudents=()=> (window._students||[]).filter(s=>!s.withdrawn);
+function updateNotifSelectionUI(){
+  const ids=[...window._notifSelected];
+  const selected=notifStudents().filter(s=>window._notifSelected.has(s.id));
+  const enabled=selected.filter(s=>s.notificationsEnabled).length;
+  document.querySelectorAll('[data-notif-count]').forEach(e=>e.textContent=ids.length+' student'+(ids.length===1?'':'s')+' selected');
+  const c=document.getElementById('notifSelectedCount'); if(c)c.textContent=ids.length+' student'+(ids.length===1?'':'s')+' selected';
+  const e=document.getElementById('notifEnabledCount'); if(e)e.textContent=ids.length?('· '+enabled+' have notifications ON · '+(ids.length-enabled)+' have not enabled notifications yet'):'';
+  document.querySelectorAll('.notif-check').forEach(cb=>{cb.checked=window._notifSelected.has(cb.value);});
+  const all=document.getElementById('notifSelectAllShown');
+  if(all){const shown=window._studentShown||[];all.checked=shown.length>0&&shown.every(s=>window._notifSelected.has(s.id));}
+}
+window.toggleNotifStudent=(id,on)=>{on?window._notifSelected.add(id):window._notifSelected.delete(id);updateNotifSelectionUI();};
+window.clearNotifSelection=()=>{window._notifSelected.clear();updateNotifSelectionUI();};
+window.selectAllShownStudents=on=>{(window._studentShown||[]).forEach(s=>{if(!s.withdrawn)on?window._notifSelected.add(s.id):window._notifSelected.delete(s.id);});updateNotifSelectionUI();};
+window.quickSelectStudents=(kind,value)=>{
+  const list=notifStudents().filter(s=>kind==='all'||(kind==='category'&&s.category===value)||(kind==='year'&&studentYear(s)===value));
+  window._notifSelected=new Set(list.map(s=>s.id));updateNotifSelectionUI();
+  const r=document.getElementById('notifResult');if(r)msg(r,list.length+' students selected. Now type the notification and tap Send Notification.',true);
+};
+window.loadNotifAttendance=async()=>{
+  const date=document.getElementById('notifAttDate')?.value, subject=document.getElementById('notifAttSubject')?.value||'General';
+  const el=document.getElementById('notifAttCount'); if(!date)return;
+  try{
+    const d=await api('/attendance?date='+encodeURIComponent(date));
+    window._notifAttendance=(d.attendance||[]).filter(a=>String(a.subject||'General')===subject);
+    const counts={Present:0,Absent:0,Leave:0};
+    window._notifAttendance.forEach(a=>{if(counts[a.status]!==undefined)counts[a.status]++;});
+    if(el)el.textContent='Attendance on '+date+' ('+subject+'): Present '+counts.Present+' · Absent '+counts.Absent+' · Leave '+counts.Leave+(window._notifAttendance.length?'':' — no attendance saved for this date/subject yet.');
+  }catch(e){if(el)el.textContent=e.message;}
+};
+window.quickSelectAttendance=async status=>{
+  await loadNotifAttendance();
+  const ids=(window._notifAttendance||[]).filter(a=>a.status===status).map(a=>a.studentId);
+  const active=new Set(notifStudents().map(s=>s.id));
+  window._notifSelected=new Set(ids.filter(id=>active.has(id)));updateNotifSelectionUI();
+  const r=document.getElementById('notifResult');
+  if(r)msg(r,window._notifSelected.size?('All '+status+' students selected: '+window._notifSelected.size+'. Now type the notification and tap Send Notification.') : ('No '+status+' student found for the selected date and subject. Please save attendance first, or choose another date.'),window._notifSelected.size>0);
+};
+window.renderNotifStudentList=()=>{
+  const el=document.getElementById('notifStudentList'); if(!el)return;
+  const q=(document.getElementById('notifStudentSearch')?.value||'').trim().toLowerCase();
+  const list=notifStudents().filter(s=>!q||[s.rollNumber,s.name,s.class,s.section,s.category].join(' ').toLowerCase().includes(q));
+  el.innerHTML=list.map(s=>`<label class="pick-item"><input class="notif-check" type="checkbox" value="${esc(s.id)}" ${window._notifSelected.has(s.id)?'checked':''} onchange="toggleNotifStudent('${esc(s.id)}',this.checked)"><span><b>${esc(s.rollNumber)} — ${esc(s.name)}</b><br><span class="muted">${esc(s.class)} ${esc(s.section||'')} · ${esc(s.category)} · ${s.notificationsEnabled?'🔔 Notifications ON':'Notifications not enabled yet'}</span></span></label>`).join('')||'<p class="pick-empty">No student found.</p>';
+  updateNotifSelectionUI();
+};
+window.sendSelectedNotification=async(titleId,bodyId,resultId,btnId)=>{
+  const result=document.getElementById(resultId), btn=document.getElementById(btnId);
+  const title=(document.getElementById(titleId)?.value||'TAHIR LMS').trim()||'TAHIR LMS';
+  const body=(document.getElementById(bodyId)?.value||'').trim();
+  const studentIds=[...window._notifSelected];
+  if(!studentIds.length){if(result)msg(result,'Please select at least one student first.');return false;}
+  if(!body){if(result)msg(result,'Please type the notification message.');return false;}
+  if(!confirm('Send this notification to '+studentIds.length+' selected student'+(studentIds.length===1?'':'s')+'?\n\n'+title+'\n'+body))return false;
+  if(btn){btn.disabled=true;btn.textContent='Sending…';}
+  try{
+    const r=await post('/notifications/send',{title,body,studentIds});
+    const text='Notification sent to '+r.recipients+' selected student'+(r.recipients===1?'':'s')+'. Push delivered to '+r.pushSent+' mobile'+(r.pushSent===1?'':'s')+' at the top of the screen. '+r.notificationsEnabled+' selected student'+(r.notificationsEnabled===1?' has':'s have')+' notifications ON'+(r.notEnabled?'; '+r.notEnabled+' have not enabled notifications yet, so they must tap Enable Notifications → Allow once. The notification is also saved in their LMS Notices.':'.');
+    if(result)msg(result,text,true);
+    const bodyEl=document.getElementById(bodyId); if(bodyEl)bodyEl.value='';
+    window._notifSelected.clear();updateNotifSelectionUI();loadSentNotifHistory();
+    return true;
+  }catch(e){if(result)msg(result,e.message);return false;}
+  finally{if(btn){btn.disabled=false;btn.textContent='🔔 Send Notification';}}
+};
+window.loadSentNotifHistory=async()=>{
+  const el=document.getElementById('sentNotifHistory'); if(!el||ME.role!=='principal')return;
+  try{const d=await api('/notifications/sent');const rows=d.notifications||[];
+    el.innerHTML=rows.length?'<h3>Recently sent notifications</h3>'+rows.slice(0,10).map(x=>`<p><b>${esc(x.title)}</b> — ${esc(x.body)}<br><span class="muted">${esc(String(x.at||'').slice(0,16).replace('T',' '))} · ${(x.studentIds||[]).length} selected student(s)</span></p>`).join(''):'';
+  }catch{}
+};
+window.openNotificationComposer=(source)=>{
+  const selected=notifStudents().filter(s=>window._notifSelected.has(s.id));
+  if(!selected.length){alert('Please select at least one student first. Tick students, or use Select All Absent / Select All Shown.');return;}
+  document.getElementById('notifComposer')?.remove();
+  const box=document.createElement('div');box.id='notifComposer';box.className='notif-modal';
+  const names=selected.slice(0,12).map(s=>esc(s.rollNumber)+' '+esc(s.name)).join(', ')+(selected.length>12?' and '+(selected.length-12)+' more':'');
+  box.innerHTML=`<div class="notif-modal-card"><h3>🔔 Send Notification</h3>
+  <p><b>${selected.length} student${selected.length===1?'':'s'} selected</b>${source?' — '+esc(source):''}</p>
+  <p class="muted">${names}</p>
+  <p class="muted">${selected.filter(s=>s.notificationsEnabled).length} have notifications ON. The notification will appear at the top of their mobiles.</p>
+  <label>Title<input id="modalNotifTitle" value="TAHIR LMS" maxlength="80"></label>
+  <label>Message<textarea id="modalNotifBody" rows="4" maxlength="500" placeholder="Type your notification here…"></textarea></label>
+  <button class="btn" id="modalSendNotifBtn" onclick="sendModalNotification()">🔔 Send Notification</button>
+  <button class="btn alt" onclick="document.getElementById('notifComposer').remove()">Cancel</button>
+  <div id="modalNotifResult"></div></div>`;
+  document.body.appendChild(box);
+  setTimeout(()=>document.getElementById('modalNotifBody')?.focus(),50);
+};
+window.sendModalNotification=async()=>{
+  const ok=await sendSelectedNotification('modalNotifTitle','modalNotifBody','modalNotifResult','modalSendNotifBtn');
+  if(ok)setTimeout(()=>document.getElementById('notifComposer')?.remove(),1800);
+};
 
 /* ---------- students / staff / fees / attendance / messages ---------- */
 async function readJsonFile(input){
@@ -206,7 +347,7 @@ window.sendStudentWelcome=async(id,ch)=>{
 };
 function studentRow(s){
   const status=s.withdrawn?'<b class="err">Withdrawn</b>'+(s.withdrawnAt?'<br><span class="muted">'+esc(String(s.withdrawnAt).slice(0,10))+'</span>':'')+(s.withdrawReason?'<br><span class="muted">'+esc(s.withdrawReason)+'</span>':''):'<span class="ok">Active</span>';
-  return `<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td><td>${status}</td>
+  return `<tr>${ME.role==='principal'?`<td>${s.withdrawn?'':`<input class="notif-check" type="checkbox" value="${esc(s.id)}" ${window._notifSelected.has(s.id)?'checked':''} onchange="toggleNotifStudent('${esc(s.id)}',this.checked)" aria-label="Select ${esc(s.name)} for notification">`}</td>`:''}<td>${esc(s.rollNumber)}</td><td>${esc(s.name)}${ME.role==='principal'&&!s.withdrawn?`<br><span class="muted">${s.notificationsEnabled?'🔔 Notifications ON':'Notifications not enabled'}</span>`:''}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td><td>${status}</td>
   ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
     ${s.withdrawn?`<button class="btn" onclick="toggleWithdraw('${s.id}',false)">Reactivate Student</button>`:`<button class="btn" onclick="sendStudentWelcome('${s.id}','whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendStudentWelcome('${s.id}','sms')">SMS</button>`}
     <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
@@ -231,7 +372,8 @@ window.filterStudents=()=>{
     &&(!cf.cls||(s.class||'')===cf.cls)
     &&(!cf.section||(s.section||'')===cf.section)
     &&(!q||[s.rollNumber,s.name,s.fatherName,s.class,s.section,s.category,s.parentMobile,s.withdrawn?'withdrawn':'active'].join(' ').toLowerCase().includes(q)));
-  const tb=$('#studentRows'); if(tb)tb.innerHTML=list.map(studentRow).join('')||'<tr><td colspan="7">'+(f==='withdrawn'&&!cf.category&&!cf.year&&!cf.cls&&!cf.section&&!q?'No withdrawn student found. Withdrawn students will appear in this list.':'No student found for the selected filters. Tap Clear Filters to see all students.')+'</td></tr>';
+  window._studentShown=list;
+  const tb=$('#studentRows'); if(tb)tb.innerHTML=list.map(studentRow).join('')||'<tr><td colspan="8">'+(f==='withdrawn'&&!cf.category&&!cf.year&&!cf.cls&&!cf.section&&!q?'No withdrawn student found. Withdrawn students will appear in this list.':'No student found for the selected filters. Tap Clear Filters to see all students.')+'</td></tr>';
   const act=all.filter(s=>!s.withdrawn).length, wd=all.length-act;
   const chosen=[cf.category,cf.year,cf.cls,cf.section?('Section '+cf.section):''].filter(Boolean);
   const c=$('#studentCount'); if(c)c.textContent='Showing '+list.length+' students'+(chosen.length?' — '+chosen.join(' · '):'')+' — Active: '+act+' · Withdrawn: '+wd+' · Total: '+all.length;
@@ -239,6 +381,7 @@ window.filterStudents=()=>{
   const ba=document.getElementById('sfActive'); if(ba)ba.textContent='Active Students ('+act+')';
   const bw=document.getElementById('sfWithdrawn'); if(bw)bw.textContent='Withdrawn Students ('+wd+')';
   const bl=document.getElementById('sfAll'); if(bl)bl.textContent='All Students ('+all.length+')';
+  updateNotifSelectionUI();
 };
 VIEWS.students=async v=>{
   if(ME.role==='teacher'){v.innerHTML='<div class="card"><h2>Students</h2><p>Student data is not available at the teacher end. Teacher access is limited to papers: MCQs / Tests and Paper Results.</p></div>';return;}
@@ -267,6 +410,11 @@ VIEWS.students=async v=>{
   </div>
   <p class="muted">Withdrawn students are not deleted. They appear under <b>Withdrawn Students</b> above. Their LMS login remains blocked and their records, results and fee history are retained. To restore a student, open <b>Withdrawn Students</b> and tap <b>Reactivate Student</b> — the same ID and password will work again.</p>
   <p class="muted" id="studentCount"></p>
+  ${ME.role==='principal'?`<div class="notif-toolbar"><b>🔔 Notification selection:</b> <span data-notif-count>0 students selected</span>
+    <button class="btn alt" onclick="selectAllShownStudents(true)">Select All Shown</button>
+    <button class="btn alt" onclick="clearNotifSelection()">Clear Selection</button>
+    <button class="btn" onclick="openNotificationComposer('Students list')">Send Notification to Selected</button>
+    <span class="muted">Tick individual students, or filter by category/year/class and tap Select All Shown.</span></div>`:''}
   <div id="studentSend"></div>
   ${ME.role==='principal'?`<h3>Add Student (Manual)</h3>
   <p class="muted">Add one student by hand. The ID (username) will be the roll number. Leave the password blank for an automatic password. After adding, the welcome message with LMS link, ID and password will open below for sending by WhatsApp / SMS.</p>
@@ -290,7 +438,7 @@ VIEWS.students=async v=>{
   <h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
   <input type="file" id="impFile" accept=".json"><button class="btn" onclick="importStudents()">Import students</button>
   <button class="btn alt" onclick="exportStudents()">Export backup JSON</button><div id="m"></div>`:''}
-  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th>${ME.role==='principal'?'<th>Parent mobile (Principal only)</th><th>Actions</th>':''}</tr>
+  <div style="overflow:auto"><table><tr>${ME.role==='principal'?'<th><input id="notifSelectAllShown" type="checkbox" onchange="selectAllShownStudents(this.checked)" aria-label="Select all shown students"></th>':''}<th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th>${ME.role==='principal'?'<th>Parent mobile (Principal only)</th><th>Actions</th>':''}</tr>
   <tbody id="studentRows"></tbody>
   </table></div></div>`;
   filterStudents();
@@ -480,24 +628,49 @@ VIEWS.attendance=async v=>{
     v.innerHTML=`<div class="card"><h2>My Attendance</h2><table><tr><th>Date</th><th>Subject</th><th>Status</th></tr>
     ${d.attendance.map(a=>`<tr><td>${a.date}</td><td>${esc(a.subject)}</td><td>${esc(a.status)}</td></tr>`).join('')}</table></div>`;return;
   }
-  const s=await api('/students');
+  const s=await api('/students'); window._students=s.students;
+  const localDate=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
   v.innerHTML=`<div class="card" id="attendanceCard"><h2>Mark Attendance</h2><div class="row">
-    <input id="aDate" type="date" value="${new Date().toISOString().slice(0,10)}">
-    <select id="aSubj"><option>General</option>${allowedSubjects().map(x=>`<option>${x}</option>`).join('')}</select>
+    <input id="aDate" type="date" value="${localDate}" onchange="loadAttendanceStatuses()">
+    <select id="aSubj" onchange="loadAttendanceStatuses()"><option>General</option>${allowedSubjects().map(x=>`<option>${x}</option>`).join('')}</select>
     <select id="aCat"><option value="">All categories</option>${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
-    <button class="btn alt" onclick="shell()">Show</button><div id="list"></div></div>`;
-  const cat=new URLSearchParams(location.search).get('cat');
+    <button class="btn alt" onclick="loadAttendanceStatuses()">Show Saved Attendance</button>
+    ${ME.role==='principal'?`<div class="notif-toolbar"><b>🔔 Send notification by attendance:</b> <span data-notif-count>0 students selected</span><br>
+      <button class="btn" onclick="selectAttendanceStatus('Present')">Select All Present</button>
+      <button class="btn warn" onclick="selectAttendanceStatus('Absent')">Select All Absent</button>
+      <button class="btn alt" onclick="selectAttendanceStatus('Leave')">Select All Leave</button>
+      <button class="btn alt" onclick="selectAttendanceStatus('All')">Select All Shown</button>
+      <button class="btn alt" onclick="clearNotifSelection()">Clear Selection</button>
+      <button class="btn" onclick="openNotificationComposer('Attendance selection')">Send Notification to Selected</button>
+      <span class="muted">First mark/save attendance, then tap Select All Absent (or Present/Leave), type the message and send. It will appear at the top of those students' mobiles.</span></div>`:''}
+    <div id="list"></div></div>`;
   const rows=s.students.filter(x=>!x.withdrawn);
-  $('#list').innerHTML=`<table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th><th>Status</th></tr>
-  ${rows.map(x=>`<tr data-cat="${esc(x.category)}"><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td>${esc(x.class)}</td><td>${esc(x.category)}</td>
-  <td><select id="att_${x.id}"><option>Present</option><option>Absent</option><option>Leave</option></select></td></tr>`).join('')}</table>
+  $('#list').innerHTML=`<div style="overflow:auto"><table><tr>${ME.role==='principal'?'<th>Select</th>':''}<th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th></tr>
+  ${rows.map(x=>`<tr data-cat="${esc(x.category)}" data-student-id="${esc(x.id)}">${ME.role==='principal'?`<td><input class="notif-check" type="checkbox" value="${esc(x.id)}" ${window._notifSelected.has(x.id)?'checked':''} onchange="toggleNotifStudent('${esc(x.id)}',this.checked)" aria-label="Select ${esc(x.name)} for notification"></td>`:''}<td>${x.rollNumber}</td><td>${esc(x.name)}${ME.role==='principal'?`<br><span class="muted">${x.notificationsEnabled?'🔔 Notifications ON':'Notifications not enabled'}</span>`:''}</td><td>${esc(x.class)}</td><td>${esc(x.category)}</td>
+  <td><select id="att_${x.id}"><option>Present</option><option>Absent</option><option>Leave</option></select></td></tr>`).join('')}</table></div>
   <button class="btn" onclick="saveAttendance()">Save attendance</button><div id="m"></div>`;
   $('#aCat').onchange=e=>{document.querySelectorAll('#list tr[data-cat]').forEach(tr=>tr.style.display=!e.target.value||tr.dataset.cat===e.target.value?'':'none');};
+  updateNotifSelectionUI(); loadAttendanceStatuses();
 };
 window.saveAttendance=async()=>{
   const rows=[...document.querySelectorAll('[id^="att_"]')].filter(el=>el.closest('tr').style.display!=='none')
     .map(el=>({studentId:el.id.slice(4),status:el.value}));
   try{const r=await post('/attendance',{date:$('#aDate').value,subject:$('#aSubj').value,rows});msg($('#m'),'Saved '+r.saved,true);}catch(e){msg($('#m'),e.message);}
+};
+window.loadAttendanceStatuses=async()=>{
+  const date=document.getElementById('aDate')?.value, subject=document.getElementById('aSubj')?.value||'General';
+  if(!date)return;
+  try{const d=await api('/attendance?date='+encodeURIComponent(date));
+    const map=new Map((d.attendance||[]).filter(a=>String(a.subject||'General')===subject).map(a=>[a.studentId,a.status]));
+    document.querySelectorAll('[id^="att_"]').forEach(el=>{const st=map.get(el.id.slice(4));if(st)el.value=st;});
+  }catch{}
+};
+window.selectAttendanceStatus=status=>{
+  const rows=[...document.querySelectorAll('#list tr[data-student-id]')].filter(tr=>tr.style.display!=='none');
+  const chosen=rows.filter(tr=>status==='All'||document.getElementById('att_'+tr.dataset.studentId)?.value===status);
+  window._notifSelected=new Set(chosen.map(tr=>tr.dataset.studentId));updateNotifSelectionUI();
+  const m=document.getElementById('m');
+  if(m)msg(m,chosen.length?('Selected '+chosen.length+' '+(status==='All'?'shown':status)+' student'+(chosen.length===1?'':'s')+'. Tap Send Notification to Selected, type the message and send.') : ('No '+status+' student is shown. Mark attendance first, then select again.'),chosen.length>0);
 };
 
 VIEWS.messages=async v=>{

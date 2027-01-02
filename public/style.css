@@ -93,3 +93,13 @@ u{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:
 .db-ans{display:block;margin-top:4px;color:#047857;font-size:12.5px;font-weight:700}
 html.view-mobile .db-opts{grid-template-columns:1fr}
 @media(max-width:640px){.db-opts{grid-template-columns:1fr}}
+
+/* --- Targeted notifications to selected students (v25) --- */
+.notif-toolbar{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:11px;padding:11px 12px;margin:10px 0;line-height:1.5}
+.notif-student-list{height:300px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;border:1px solid #b9ccc2;border-radius:9px;background:#fff;margin:4px 0 10px}
+.notif-check{width:auto;min-width:18px;min-height:18px;cursor:pointer}
+.notif-modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px}
+.notif-modal-card{background:#fff;color:#123;max-width:560px;width:100%;max-height:92vh;overflow:auto;border-radius:14px;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.notif-modal-card h3{margin-top:0}
+button.btn:disabled{opacity:.6;cursor:wait}
+html.view-mobile .notif-student-list{height:260px}

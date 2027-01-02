@@ -318,7 +318,7 @@ module.exports = async (req, res) => {
       let students = await store.all('students');
       students.sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
       let rows = students.map(s => stripStudent(s, user.role));
-      if (user.role === 'principal') { const us = await store.all('users'); const byStudent = new Map(us.filter(u => u.studentId).map(u => [u.studentId, u])); rows = rows.map(r => { const u = byStudent.get(r.id); return { ...r, username: u ? u.username : r.rollNumber, temporaryPassword: u && u.mustChange ? (u.tempPw || '') : '', passwordChanged: u ? !u.mustChange : false }; }); }
+      if (user.role === 'principal') { const us = await store.all('users'); const byStudent = new Map(us.filter(u => u.studentId).map(u => [u.studentId, u])); const pushStudentIds = new Set((await store.all('pushSubs')).filter(p => p.role === 'student' && p.studentId).map(p => p.studentId)); rows = rows.map(r => { const u = byStudent.get(r.id); return { ...r, username: u ? u.username : r.rollNumber, temporaryPassword: u && u.mustChange ? (u.tempPw || '') : '', passwordChanged: u ? !u.mustChange : false, notificationsEnabled: pushStudentIds.has(r.id) }; }); }
       return send(res, 200, { students: rows });
     }
     if (path === '/students/update' && method === 'POST') {
@@ -871,6 +871,48 @@ module.exports = async (req, res) => {
       const n = await notifyEvent({ kind:'test', title:'TAHIR LMS', body:'Notifications are working on this mobile.', url:'/', roles:[user.role], studentId:user.studentId||null, onlyUserId:user.id });
       return send(res, 200, { ok: true, sent: n });
     }
+    if (path === '/notifications/send' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const title = String(body.title || 'TAHIR LMS').trim().slice(0, 80) || 'TAHIR LMS';
+      const text = String(body.body || body.text || body.message || '').trim().slice(0, 500);
+      if (!text) return err(res, 400, 'Please type the notification message.');
+      const allStudents = await store.all('students');
+      const byId = new Map(allStudents.map(s => [s.id, s]));
+      let recipients = [];
+      const requestedIds = Array.isArray(body.studentIds) ? [...new Set(body.studentIds.map(String))] : [];
+      if (requestedIds.length) recipients = requestedIds.map(id => byId.get(id)).filter(Boolean);
+      else recipients = allStudents.slice();
+      recipients = recipients.filter(s => !s.withdrawn);
+      if (body.category) recipients = recipients.filter(s => normCategory(s.category) === normCategory(body.category));
+      if (body.class) recipients = recipients.filter(s => String(s.class || '') === String(body.class));
+      if (body.section) recipients = recipients.filter(s => String(s.section || '') === String(body.section));
+      if (body.year) recipients = recipients.filter(s => (/second/i.test(s.class || '') ? 'Second Year' : /first/i.test(s.class || '') ? 'First Year' : '') === String(body.year));
+      const att = body.attendance && typeof body.attendance === 'object' ? body.attendance : {};
+      const attStatus = att.status || body.attendanceStatus;
+      if (attStatus) {
+        const statuses = (Array.isArray(attStatus) ? attStatus : [attStatus]).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+        const attDate = String(att.date || body.attendanceDate || now().slice(0, 10));
+        const attSubject = String(att.subject || body.attendanceSubject || 'General');
+        const rows = await store.all('attendance');
+        const allowed = new Set(rows.filter(r => r.date === attDate && String(r.subject || 'General') === attSubject && statuses.includes(String(r.status || '').trim().toLowerCase())).map(r => r.studentId));
+        recipients = recipients.filter(s => allowed.has(s.id));
+      }
+      // De-duplicate while keeping roll-number order for a clear result.
+      recipients = [...new Map(recipients.map(s => [s.id, s])).values()].sort((a, b) => String(a.rollNumber).localeCompare(String(b.rollNumber)));
+      if (!recipients.length) return err(res, 400, 'No active student is selected. Please select at least one student.');
+      const studentIds = recipients.map(s => s.id);
+      const pushSubs = await store.all('pushSubs');
+      const enabledIds = new Set(pushSubs.filter(p => p.role === 'student' && studentIds.includes(p.studentId)).map(p => p.studentId));
+      const sent = await notifyEvent({ kind:'selected', title, body:text, url:'/', roles:['student'], studentIds, sentBy:user.username });
+      return send(res, 200, { ok:true, recipients:recipients.length, recipientRolls:recipients.map(s => s.rollNumber), notificationsEnabled:enabledIds.size, notEnabled:recipients.length - enabledIds.size, pushSent:sent });
+    }
+    if (path === '/notifications/sent') {
+      if (!need(['principal'])) return;
+      let rows = await store.all('notifications');
+      rows = rows.filter(n => n.kind === 'selected');
+      rows.sort((a,b)=>b.at.localeCompare(a.at));
+      return send(res, 200, { notifications: rows.slice(0,50) });
+    }
     if (path === '/notifications') {
       if (!need()) return;
       let rows = await store.all('notifications');
@@ -954,6 +996,11 @@ async function vapidKeys() {
 }
 function audienceMatches(n, who) {
   if (n.onlyUserId) return who.userId === n.onlyUserId;
+  if (Array.isArray(n.studentIds) && n.studentIds.length) {
+    // Targeted notification: only the selected students receive it.
+    // The Principal who sent it does not receive a copy on the mobile.
+    return who.role === 'student' && n.studentIds.includes(who.studentId);
+  }
   if (who.role === 'principal') return true;
   if (who.role === 'student') return (n.roles||[]).includes('student') && (!n.studentId || n.studentId === who.studentId);
   if (who.role === 'teacher') return (n.roles||[]).includes('teacher') && (!n.category || (who.assignments||[]).some(a => normCategory(a.category) === n.category));
@@ -1002,7 +1049,7 @@ async function sendPush(sub, payload) {
 }
 async function notifyEvent(ev) {
   const n = { id: uid('notif'), kind: ev.kind||'info', title: ev.title||'TAHIR LMS', body: ev.body||'', url: ev.url||'/',
-    roles: ev.roles||['principal'], studentId: ev.studentId||null, category: ev.category||null, onlyUserId: ev.onlyUserId||null, at: now() };
+    roles: ev.roles||['principal'], studentId: ev.studentId||null, studentIds: Array.isArray(ev.studentIds) ? [...new Set(ev.studentIds)] : [], category: ev.category||null, onlyUserId: ev.onlyUserId||null, sentBy: ev.sentBy||null, at: now() };
   await store.put('notifications', n);
   const subs = await store.all('pushSubs');
   let sent = 0;
