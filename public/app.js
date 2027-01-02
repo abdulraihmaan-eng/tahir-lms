@@ -62,9 +62,24 @@ function shell(){
   const tabs=TABS[ME.role]||TABS.student;
   if(!tabs.some(t=>t[0]===TAB))TAB='home';
   app.innerHTML=`<div class="layout"><nav class="tabs">${tabs.map(t=>`<button class="${TAB===t[0]?'on':''}" onclick="go('${t[0]}')">${t[1]} <span>${t[2]}</span></button>`).join('')}</nav><section id="view"></section></div>`;
-  VIEWS[TAB]($('#view'));
+  return VIEWS[TAB]($('#view'));
 }
 window.go=t=>{TAB=t;shell();};
+/* Dashboard cards open their own field (v19). opts: {studentFilter, feeFilter, anchor} */
+window.goCard=async(tab,opts={})=>{
+  const tabs=TABS[ME.role]||TABS.student;
+  if(opts.studentFilter)window._studentFilter=opts.studentFilter;
+  if(opts.feeFilter!==undefined)window._feeFilter=opts.feeFilter;
+  if(tab==='home'||!tabs.some(t=>t[0]===tab)){
+    if(opts.anchor){const el=document.getElementById(opts.anchor);if(el){el.scrollIntoView({behavior:'smooth',block:'start'});el.classList.add('flash');setTimeout(()=>el.classList.remove('flash'),1600);}}
+    return;
+  }
+  TAB=tab;
+  try{await shell();}catch(e){}
+  const el=opts.anchor&&document.getElementById(opts.anchor);
+  if(el){el.scrollIntoView({behavior:'smooth',block:'start'});el.classList.add('flash');setTimeout(()=>el.classList.remove('flash'),1600);}
+  else window.scrollTo({top:0,behavior:'smooth'});
+};
 const VIEWS={};
 VIEWS.home=async v=>{
   const d=await api('/dashboard'); const n=await api('/notices');
@@ -81,9 +96,26 @@ VIEWS.home=async v=>{
     <div class="row"><input id="pe1" placeholder="Parent email"><input id="pe2" placeholder="Write again"></div>
     <button class="btn" onclick="saveParentEmail()">Save parent email</button><div id="m"></div></div>`;
   }else{
-    const cards=[['Active Students',d.activeStudents],['Students Signed In', d.signedInStudents + ' / ' + d.activeStudents],['Fee Received Today','Rs '+d.feeReceivedToday],['Fee This Month','Rs '+d.feeThisMonth],['Generated Fee Total','Rs '+d.feeGenerated],['Pending Fee','Rs '+d.feePending],['Attendance Today',d.attendanceToday],['Teachers / Staff',d.staff],['Tests',d.tests],['Practice MCQs',d.practiceMcqs],['Attempts',d.attempts],['Withdrawals',d.withdrawn]];
-    h+=`<div class="card"><h2>${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))} Dashboard</h2><div class="grid">${cards.map(c=>`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('')}</div></div>`;
-  if(d.signedInList)h+='<div class="card"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
+    const cards=[
+      ['Active Students',d.activeStudents,"goCard('students',{studentFilter:'active',anchor:'studentsCard'})",'Open Active Students'],
+      ['Students Signed In', d.signedInStudents + ' / ' + d.activeStudents,"goCard('home',{anchor:'signedInCard'})",'View Signed In Students'],
+      ['Fee Received Today','Rs '+d.feeReceivedToday,"goCard('fees',{feeFilter:'today',anchor:'feesCard'})",'Open Fees received today'],
+      ['Fee This Month','Rs '+d.feeThisMonth,"goCard('fees',{feeFilter:'month',anchor:'feesCard'})",'Open Fees received this month'],
+      ['Generated Fee Total','Rs '+d.feeGenerated,"goCard('fees',{feeFilter:'all',anchor:'feesCard'})",'Open all Fee challans'],
+      ['Pending Fee','Rs '+d.feePending,"goCard('fees',{feeFilter:'pending',anchor:'feesCard'})",'Open Pending Fees'],
+      ['Attendance Today',d.attendanceToday,"goCard('attendance',{anchor:'attendanceCard'})",'Open Attendance'],
+      ['Teachers / Staff',d.staff,"goCard('staff',{anchor:'staffCard'})",'Open Teachers / Staff'],
+      ['Tests',d.tests,"goCard('mcqs',{anchor:'testsCard'})",'Open Scheduled Tests'],
+      ['Practice MCQs',d.practiceMcqs,"goCard('mcqs',{anchor:'practiceBankCard'})",'Open Practice Bank'],
+      ['Attempts',d.attempts,"goCard('results',{anchor:'resultsCard'})",'View attempted students and Results'],
+      ['Withdrawals',d.withdrawn,"goCard('students',{studentFilter:'withdrawn',anchor:'studentsCard'})",'Open Withdrawn Students']];
+    const myTabs=(TABS[ME.role]||[]).map(t=>t[0]);
+    const cardTab={'Active Students':'students','Fee Received Today':'fees','Fee This Month':'fees','Generated Fee Total':'fees','Pending Fee':'fees','Attendance Today':'attendance','Teachers / Staff':'staff','Tests':'mcqs','Practice MCQs':'mcqs','Attempts':'results','Withdrawals':'students'};
+    h+=`<div class="card"><h2>${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))} Dashboard</h2><p class="muted">Tap any card to open its field.</p><div class="grid">${cards.map(c=>{
+      const tab=cardTab[c[0]]; const openable=!tab||myTabs.includes(tab);
+      return openable?`<button type="button" class="stat stat-link" title="${c[3]}" aria-label="${c[3]}" onclick="${c[2]}"><span>${c[0]}</span><b>${c[1]}</b><small>Tap to open ›</small></button>`:`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`;
+    }).join('')}</div></div>`;
+  if(d.signedInList)h+='<div class="card" id="signedInCard"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
     if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
       <li>Students tab → Bulk Import Students (101 students file)</li>
       <li>MCQs tab → Bulk Import Practice Bank files</li>
@@ -92,7 +124,7 @@ VIEWS.home=async v=>{
       <label>Practice fee-lock grace days after due date</label><input id="grace" type="number" value="3" style="max-width:120px">
       <button class="btn alt" onclick="saveGrace()">Save grace days</button><div id="m"></div></div>`;
   }
-  h+=`<div class="card"><h3>Notices</h3>${n.notices.map(x=>`<p><b>${esc(x.title)}</b> — ${esc(x.text)}</p>`).join('')||'<p class="muted">No notices</p>'}</div>`;
+  h+=`<div class="card" id="noticesCard"><h3>Notices</h3>${n.notices.map(x=>`<p><b>${esc(x.title)}</b> — ${esc(x.text)}</p>`).join('')||'<p class="muted">No notices</p>'}</div>`;
   v.innerHTML=h;
 };
 window.uploadProfilePhoto=async()=>{
@@ -191,7 +223,7 @@ window.filterStudents=()=>{
 VIEWS.students=async v=>{
   const d=await api('/students'); window._students=d.students;
   window._studentFilter=window._studentFilter||'active';
-  v.innerHTML=`<div class="card"><h2>Students (${d.students.length})</h2>
+  v.innerHTML=`<div class="card" id="studentsCard"><h2>Students (${d.students.length})</h2>
   <div class="row"><input id="studentSearch" type="search" placeholder="Search student by name, roll number, class, category or mobile" oninput="filterStudents()" style="flex:1;min-width:240px"></div>
   <div class="row" style="margin-top:8px">
     <button class="btn" id="sfActive" onclick="setStudentFilter('active')">Active Students</button>
@@ -313,7 +345,7 @@ VIEWS.staff=async v=>{
   window._staff=[];
   const d=await api('/staff'); window._staff=d.staff||[]; let slips=[];
   if(ME.role==='principal'){try{slips=(await api('/salary')).slips;}catch{}}
-  v.innerHTML=`<div class="card"><h2>Staff</h2>
+  v.innerHTML=`<div class="card" id="staffCard"><h2>Staff</h2>
   ${ME.role==='principal'?`<h3>Add staff / teacher login</h3><div class="row">
     <input id="stName" placeholder="Name"><select id="stDes"><option>Teacher</option><option>Accounts & Attendance Officer</option><option>Principal</option><option>Guard</option><option>Aya</option><option>Office Staff</option><option>Peon</option><option>Driver</option><option>Other</option></select>
     <input id="stUser" placeholder="Username (for login)"><input id="stMobile" type="tel" placeholder="Mobile number (for SMS / WhatsApp)"></div>
@@ -352,7 +384,15 @@ window.paySlip=async(id,bal)=>{const amt=prompt('Pay amount (balance Rs '+bal+')
 
 VIEWS.fees=async v=>{
   const d=await api('/fees');
-  v.innerHTML=`<div class="card"><h2>${ME.role==='student'?'My Fee':'Fees'}</h2>
+  const ff=window._feeFilter||'all';
+  const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
+  const feeRows=ME.role==='student'?d.challans:d.challans.filter(c=>
+    ff==='pending'?c.balance>0:
+    ff==='today'?(c.paidAt||'').startsWith(today)&&c.paid>0:
+    ff==='month'?c.month===month&&c.paid>0:true);
+  const feeNote={pending:'Showing pending fees only (balance remaining).',today:'Showing fees received today only.',month:'Showing fees received this month only.',all:''}[ff]||'';
+  v.innerHTML=`<div class="card" id="feesCard"><h2>${ME.role==='student'?'My Fee':'Fees'}</h2>
+  ${ME.role!=='student'&&feeNote?`<p class="muted"><b>${feeNote}</b> ${feeRows.length} challan(s). <button class="btn alt" onclick="window._feeFilter='all';shell()">Show all fees</button></p>`:''}
   ${ME.role!=='student'?`<h3>Create challans (whole category)</h3><div class="row">
     <select id="fCat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
     <input id="fMonth" placeholder="Month e.g. 2027-01" value="${new Date().toISOString().slice(0,7)}">
@@ -364,8 +404,8 @@ VIEWS.fees=async v=>{
     <input id="fNewDue" type="date"></div>
     <button class="btn alt" onclick="updateFeeDueDate()">Update due date</button><div id="m"></div>`:''}
   <table><tr><th>Roll</th><th>Name</th><th>Month</th><th>Amount</th><th>Paid</th><th>Balance</th><th>Due</th><th></th></tr>
-  ${d.challans.map(c=>`<tr><td>${esc(c.rollNumber)}</td><td>${esc(c.name)}</td><td>${esc(c.month)}</td><td>${c.amount}</td><td>${c.paid}</td><td><b>${c.balance}</b></td><td>${esc(c.dueDate||'')}</td>
-  <td>${ME.role!=='student'&&c.balance?`<button class="btn alt" onclick="receiveFee('${c.id}',${c.balance})">Receive</button>`:esc(c.receipt||'')}</td></tr>`).join('')}</table></div>`;
+  ${feeRows.map(c=>`<tr><td>${esc(c.rollNumber)}</td><td>${esc(c.name)}</td><td>${esc(c.month)}</td><td>${c.amount}</td><td>${c.paid}</td><td><b>${c.balance}</b></td><td>${esc(c.dueDate||'')}</td>
+  <td>${ME.role!=='student'&&c.balance?`<button class="btn alt" onclick="receiveFee('${c.id}',${c.balance})">Receive</button>`:esc(c.receipt||'')}</td></tr>`).join('')||'<tr><td colspan="8">No challan in this list.</td></tr>'}</table></div>`;
 };
 window.makeChallans=async()=>{try{const r=await post('/fees/challan',{category:$('#fCat').value,month:$('#fMonth').value,amount:Number($('#fAmt').value),dueDate:$('#fDue').value});
   msg($('#m'),`Created ${r.created}, skipped ${r.skipped}`,true);setTimeout(shell,800);}catch(e){msg($('#m'),e.message);}};
@@ -379,7 +419,7 @@ VIEWS.attendance=async v=>{
     ${d.attendance.map(a=>`<tr><td>${a.date}</td><td>${esc(a.subject)}</td><td>${esc(a.status)}</td></tr>`).join('')}</table></div>`;return;
   }
   const s=await api('/students');
-  v.innerHTML=`<div class="card"><h2>Mark Attendance</h2><div class="row">
+  v.innerHTML=`<div class="card" id="attendanceCard"><h2>Mark Attendance</h2><div class="row">
     <input id="aDate" type="date" value="${new Date().toISOString().slice(0,10)}">
     <select id="aSubj"><option>General</option>${allowedSubjects().map(x=>`<option>${x}</option>`).join('')}</select>
     <select id="aCat"><option value="">All categories</option>${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
@@ -413,7 +453,7 @@ window.markSent=async id=>{await post('/messages/update',{id,text:$('#msg_'+id).
 /* ---------- MCQs, scheduled, practice, results ---------- */
 VIEWS.mcqs=async v=>{
   const t=await api('/tests'); window._tests=t.tests;
-  v.innerHTML=`<div class="card"><h2>Scheduled Test rounds</h2>
+  v.innerHTML=`<div class="card" id="testsCard"><h2>Scheduled Test rounds</h2>
   <p class="muted">Create a new test, or use <b>Edit</b> on an existing test to change its opening and closing time. All times are Pakistan Time (PKT).</p>
   <div class="row"><div><label>Category</label><select id="tCat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
   <div><label>Round</label><input id="tRound" placeholder="Round e.g. R:1"></div>
@@ -427,7 +467,7 @@ VIEWS.mcqs=async v=>{
       <button class="btn alt" onclick="manualMcq('${x.id}')">Add Manual MCQ</button>
       <button class="btn alt" onclick="editTest('${x.id}')">Edit / Extend Time</button>
       <button class="btn warn" onclick="deleteTest('${x.id}')">Delete</button></td></tr>`).join('')||'<tr><td colspan="7">No scheduled test yet.</td></tr>'}</table></div>
-  ${ME.role==='principal'?`<div class="card"><h2>Practice Bank — Bulk Import</h2>
+  ${ME.role==='principal'?`<div class="card" id="practiceBankCard"><h2>Practice Bank — Bulk Import</h2>
   <p class="muted">Upload each subject JSON file (Biology, Chemistry, Physics, Mathematics, Computer Science, Logical Reasoning, English). Large files import in parts automatically.</p>
   <input type="file" id="mcqFile" accept=".json" multiple><button class="btn" onclick="importMcqs()">Import Practice MCQs</button><div id="m2"></div></div>`:''}
   <div id="work"></div>`;
@@ -874,7 +914,7 @@ window.printSolved=async id=>{
 };
 VIEWS.results=async v=>{
   const d=await api('/attempts'); window._attempts=d.attempts;
-  let h=`<div class="card"><h2>${ME.role==='student'?'My Results — full history':'Results'}</h2>
+  let h=`<div class="card" id="resultsCard"><h2>${ME.role==='student'?'My Results — full history':'Results — Attempted Students'}</h2>
   ${ME.role!=='student'?'<p><button class="btn alt" onclick="downloadResultsCsv()">Download Results (CSV / Excel)</button></p><label>Search results</label><input id="rSearch" placeholder="Search by student, roll number or test" oninput="filterResults()">':''}
   <table><tr><th>Test</th><th>Student</th><th>Class</th><th>Marks</th><th>Correct/Wrong/Unmarked</th><th>Date</th><th></th></tr>
   ${d.attempts.map(a=>`<tr data-result-search="${esc((a.testName+' '+a.studentName+' '+a.rollNumber).toLowerCase())}"><td>${esc(a.testName)}</td><td>${esc(a.studentName)} (${esc(a.rollNumber)})</td><td>${esc(a.class||'')}</td><td><b>${a.marks}/${a.total}</b></td>
