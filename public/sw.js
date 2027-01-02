@@ -1,6 +1,6 @@
-const C='tahir-lms-v3';
+const C='tahir-lms-v4';
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(['/','/index.html','/app.js','/style.css','/logo.jpg','/manifest.webmanifest'])));self.skipWaiting();});
-self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim())));
 self.addEventListener('fetch',e=>{
   const u=new URL(e.request.url);
   if(u.pathname.startsWith('/api/'))return; // never cache LMS data
