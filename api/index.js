@@ -68,7 +68,7 @@ async function startSession(res, user) {
 const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, name: u.name, mustChange: !!u.mustChange, assignments: u.assignments || [], studentId: u.studentId || null, photo: u.photo || null });
 const stripStudent = (s, role) => {
   const base = { id: s.id, rollNumber: s.rollNumber, name: s.name, class: s.class, section: s.section, group: s.group, category: s.category, withdrawn: !!s.withdrawn, photo: s.photo || null };
-  if (role === 'principal') { base.fatherName = s.fatherName; base.parentMobile = s.parentMobile || ''; base.parentEmail = s.parentEmail || ''; base.practiceOverride = !!s.practiceOverride; }
+  if (role === 'principal') { base.fatherName = s.fatherName; base.parentMobile = s.parentMobile || ''; base.parentEmail = s.parentEmail || ''; base.practiceOverride = !!s.practiceOverride; base.withdrawnAt = s.withdrawnAt || null; base.withdrawReason = s.withdrawReason || ''; base.reactivatedAt = s.reactivatedAt || null; }
   return base;
 };
 function normCategory(c) {
@@ -265,23 +265,57 @@ module.exports = async (req, res) => {
         await store.put('students', st); byRoll.set(roll, st);
         if (!userByStudent.has(st.id)) {
           const pw = tempPw();
-          await store.put('users', { id: uid('user'), username: roll, role: 'student', name: st.name, studentId: st.id, pw: hashPw(pw), mustChange: true, createdAt: now() });
-          issued.push({ rollNumber: roll, name: st.name, temporaryPassword: pw });
+          await store.put('users', { id: uid('user'), username: roll, role: 'student', name: st.name, studentId: st.id, pw: hashPw(pw), tempPw: pw, mustChange: true, createdAt: now() });
+          issued.push({ rollNumber: roll, name: st.name, parentMobile: st.parentMobile || '', category: st.category, temporaryPassword: pw });
         }
       }
       return send(res, 200, { added, updated, issued, note: 'Give each student only their own temporary password. It is shown once here.' });
+    }
+    if (path === '/students/add' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const roll = String(body.rollNumber || body.roll || '').trim().padStart(4, '0');
+      const name = String(body.name || '').trim();
+      const category = normCategory(body.category);
+      const parentMobile = String(body.parentMobile || '').trim();
+      const parentEmail = String(body.parentEmail || '').trim();
+      const password = String(body.password || '').trim();
+      if (!/^\d{4}$/.test(roll)) return err(res, 400, 'Enter a valid roll number (numbers only, up to 4 digits).');
+      if (!name) return err(res, 400, 'Enter the student name.');
+      if (!CATEGORIES.includes(category)) return err(res, 400, 'Select a valid category.');
+      if (parentMobile && parentMobile.replace(/[^0-9]/g, '').length < 10) return err(res, 400, 'Enter a valid parent mobile number, or leave it blank.');
+      if (parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail)) return err(res, 400, 'Enter a valid parent email, or leave it blank.');
+      if (password && password.length < 6) return err(res, 400, 'Password must be at least 6 characters, or leave it blank for an automatic password.');
+      const existing = await store.all('students');
+      if (existing.some(x => x.rollNumber === roll)) return err(res, 409, 'A student with roll number ' + roll + ' already exists. Search the list below.');
+      const users = await store.all('users');
+      if (users.some(x => x.username === roll)) return err(res, 409, 'Username ' + roll + ' is already in use.');
+      const st = { id: 'stu_' + roll, rollNumber: roll, name, fatherName: String(body.fatherName || '').trim(),
+        class: String(body.class || '').trim(), section: String(body.section || '').trim(), group: String(body.group || '').trim(),
+        category, parentMobile, parentEmail, withdrawn: false, createdAt: now() };
+      const pw = password || tempPw();
+      await store.put('students', st);
+      await store.put('users', { id: uid('user'), username: roll, role: 'student', name: st.name, studentId: st.id, pw: hashPw(pw), tempPw: pw, mustChange: true, createdAt: now() });
+      return send(res, 200, { student: { ...stripStudent(st, 'principal'), username: roll, temporaryPassword: pw, passwordChanged: false },
+        issued: { rollNumber: roll, name: st.name, parentMobile: st.parentMobile, category: st.category, temporaryPassword: pw } });
     }
     if (path === '/students' && method === 'GET') {
       if (!need(['principal', 'teacher', 'accounts'])) return;
       let students = await store.all('students');
       students.sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
-      return send(res, 200, { students: students.map(s => stripStudent(s, user.role)) });
+      let rows = students.map(s => stripStudent(s, user.role));
+      if (user.role === 'principal') { const us = await store.all('users'); const byStudent = new Map(us.filter(u => u.studentId).map(u => [u.studentId, u])); rows = rows.map(r => { const u = byStudent.get(r.id); return { ...r, username: u ? u.username : r.rollNumber, temporaryPassword: u && u.mustChange ? (u.tempPw || '') : '', passwordChanged: u ? !u.mustChange : false }; }); }
+      return send(res, 200, { students: rows });
     }
     if (path === '/students/update' && method === 'POST') {
       if (!need(['principal', 'accounts'])) return;
       const st = await store.get('students', body.id);
       if (!st) return err(res, 404, 'Student not found');
-      if (body.withdrawn !== undefined) { st.withdrawn = !!body.withdrawn; st.withdrawReason = body.reason || ''; }
+      if (body.withdrawn !== undefined) {
+        const w = !!body.withdrawn;
+        if (w && !st.withdrawn) { st.withdrawnAt = now(); st.withdrawReason = String(body.reason || '').trim(); }
+        if (!w && st.withdrawn) { st.reactivatedAt = now(); st.withdrawnAt = null; st.withdrawReason = ''; }
+        st.withdrawn = w;
+      }
       if (user.role === 'principal') {
         if (body.parentMobile !== undefined) st.parentMobile = body.parentMobile;
         if (body.parentEmail !== undefined) st.parentEmail = body.parentEmail;
@@ -289,6 +323,7 @@ module.exports = async (req, res) => {
         if (body.category) st.category = normCategory(body.category);
       }
       await store.put('students', st);
+      if (st.withdrawn) { const su = (await store.all('users', { studentId: st.id }))[0]; if (su) await store.delWhere('sessions', { userId: su.id }); }
       return send(res, 200, { student: stripStudent(st, user.role) });
     }
     if (path === '/students/reset-password' && method === 'POST') {

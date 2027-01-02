@@ -124,27 +124,145 @@ async function readJsonFile(input){
   const text=await f.text(); const d=JSON.parse(text);
   return Array.isArray(d)?d:(d.students||d.mcqs||d.questions||[]);
 }
+const studentWelcomeMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
+'Welcome to TAHIR Entry Test Preparations LMS. Your student login has been created.','',
+'LMS Link: '+lmsLink(),
+'Your ID (Username): '+(o.username||o.rollNumber||''),
+'Your Password: '+(o.password||''),
+(o.category?'Category: '+o.category:''),'',
+'Instructions:',
+'1. Please login and change your password on first login. Keep your ID and password private. Do not share them with anyone.',
+'2. Scheduled Paper: you can attempt each scheduled paper only once, within the given time. Read the instructions carefully before starting. It cannot be attempted again.',
+'3. Practice: you can practise again and again (up to 3 attempts for one practice set) — subject, chapter, topic and subtopic wise. After each attempt, review the correct answers, hints and explanations.',
+'4. Fee: please pay your fee before the due date. If the fee is not paid, Practice will close after the grace days (3 days after the due date). Scheduled Tests, Results and Attendance will remain open. Practice will open again after fee payment.',
+'5. Check Notices, Attendance, Results and Past Papers / Downloads regularly on the LMS.','',
+'Best wishes for your entry test preparation.','',
+'TAHIR Group of Schools, Colleges & Academies'].filter(x=>x!==null&&x!==undefined).join('\n').replace(/\n{3,}/g,'\n\n');
+function studentSendPanel(o){
+  const text=studentWelcomeMessage(o), num=normMobile(o.mobile), enc=encodeURIComponent(text);
+  const wa=num?`https://wa.me/${num}?text=${enc}`:`https://api.whatsapp.com/send?text=${enc}`;
+  const sms=num?`sms:+${num}?&body=${enc}`:`sms:?&body=${enc}`;
+  return `<div class="card" style="border:2px solid #065f46;margin-top:10px">
+  <h3>Send welcome message to ${esc(o.name||'student')}</h3>
+  ${num?`<p class="muted">Parent mobile: ${esc(o.mobile)} — tap a button below. The welcome message with LMS link, ID, password and instructions will open ready to send.</p>`
+       :`<p class="err">Parent mobile number is not entered. Add it through Edit, or use Copy Message.</p>`}
+  <textarea id="studentMsg" rows="16" readonly style="width:100%">${esc(text)}</textarea>
+  <div class="row" style="margin-top:8px">
+    <a class="btn" style="display:inline-block;text-decoration:none" target="_blank" rel="noopener" href="${wa}">Send via WhatsApp</a>
+    <a class="btn alt" style="display:inline-block;text-decoration:none" href="${sms}">Send SMS</a>
+    <button class="btn alt" onclick="copyStudentMsg()">Copy Message</button>
+    <button class="btn alt" onclick="shell()">Refresh list</button>
+  </div><div id="copyStudentMsg"></div></div>`;
+}
+window.copyStudentMsg=async()=>{const t=$('#studentMsg');try{await navigator.clipboard.writeText(t.value);}catch{t.select();document.execCommand('copy');}const c=$('#copyStudentMsg');if(c)c.innerHTML='<p class="ok">Message copied.</p>';};
+function showStudentSend(o){const m=$('#studentSend');if(m){m.innerHTML=studentSendPanel(o);m.scrollIntoView({behavior:'smooth'});}}
+window.sendStudentWelcome=async id=>{
+  const s=(window._students||[]).find(x=>x.id===id); if(!s)return;
+  if(s.temporaryPassword){showStudentSend({name:s.name,username:s.username||s.rollNumber,rollNumber:s.rollNumber,password:s.temporaryPassword,mobile:s.parentMobile,category:s.category});return;}
+  const why=s.passwordChanged?'This student has changed the password, so the present password cannot be sent.':'The original password is not stored in the LMS, so it cannot be sent.';
+  if(!confirm(why+'\n\nReset password and send a new welcome message to '+s.name+'?\nThe old password will stop working.'))return;
+  try{const r=await post('/students/reset-password',{studentId:id});s.temporaryPassword=r.temporaryPassword;s.passwordChanged=false;
+  showStudentSend({name:s.name,username:r.username,rollNumber:s.rollNumber,password:r.temporaryPassword,mobile:s.parentMobile,category:s.category});}
+  catch(e){alert(e.message);}
+};
+function studentRow(s){
+  const status=s.withdrawn?'<b class="err">Withdrawn</b>'+(s.withdrawnAt?'<br><span class="muted">'+esc(String(s.withdrawnAt).slice(0,10))+'</span>':'')+(s.withdrawReason?'<br><span class="muted">'+esc(s.withdrawReason)+'</span>':''):'<span class="ok">Active</span>';
+  return `<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td><td>${status}</td>
+  ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
+    ${s.withdrawn?`<button class="btn" onclick="toggleWithdraw('${s.id}',false)">Reactivate Student</button>`:`<button class="btn" onclick="sendStudentWelcome('${s.id}')">Send WhatsApp / SMS</button>`}
+    <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
+    ${s.withdrawn?'':`<button class="btn alt" onclick="toggleWithdraw('${s.id}',true)">Withdraw</button>`}
+    <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`;}
+window._studentFilter='active';
+window.setStudentFilter=f=>{window._studentFilter=f;filterStudents();};
+window.filterStudents=()=>{
+  const q=($('#studentSearch')?.value||'').trim().toLowerCase();
+  const f=window._studentFilter||'active';
+  const all=window._students||[];
+  const list=all.filter(s=>(f==='all'||(f==='withdrawn'?s.withdrawn:!s.withdrawn))&&(!q||[s.rollNumber,s.name,s.fatherName,s.class,s.section,s.category,s.parentMobile,s.withdrawn?'withdrawn':'active'].join(' ').toLowerCase().includes(q)));
+  const tb=$('#studentRows'); if(tb)tb.innerHTML=list.map(studentRow).join('')||'<tr><td colspan="7">'+(f==='withdrawn'?'No withdrawn student found. Withdrawn students will appear in this list.':'No student found.')+'</td></tr>';
+  const act=all.filter(s=>!s.withdrawn).length, wd=all.length-act;
+  const c=$('#studentCount'); if(c)c.textContent='Showing '+list.length+' students — Active: '+act+' · Withdrawn: '+wd+' · Total: '+all.length;
+  [['sfActive','active'],['sfWithdrawn','withdrawn'],['sfAll','all']].forEach(([id,val])=>{const b=document.getElementById(id);if(b){b.className='btn'+(f===val?'':' alt');}});
+  const ba=document.getElementById('sfActive'); if(ba)ba.textContent='Active Students ('+act+')';
+  const bw=document.getElementById('sfWithdrawn'); if(bw)bw.textContent='Withdrawn Students ('+wd+')';
+  const bl=document.getElementById('sfAll'); if(bl)bl.textContent='All Students ('+all.length+')';
+};
 VIEWS.students=async v=>{
   const d=await api('/students'); window._students=d.students;
+  window._studentFilter=window._studentFilter||'active';
   v.innerHTML=`<div class="card"><h2>Students (${d.students.length})</h2>
-  ${ME.role==='principal'?`<h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
+  <div class="row"><input id="studentSearch" type="search" placeholder="Search student by name, roll number, class, category or mobile" oninput="filterStudents()" style="flex:1;min-width:240px"></div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn" id="sfActive" onclick="setStudentFilter('active')">Active Students</button>
+    <button class="btn alt" id="sfWithdrawn" onclick="setStudentFilter('withdrawn')">Withdrawn Students</button>
+    <button class="btn alt" id="sfAll" onclick="setStudentFilter('all')">All Students</button>
+  </div>
+  <p class="muted">Withdrawn students are not deleted. They appear under <b>Withdrawn Students</b> above. Their LMS login remains blocked and their records, results and fee history are retained. To restore a student, open <b>Withdrawn Students</b> and tap <b>Reactivate Student</b> — the same ID and password will work again.</p>
+  <p class="muted" id="studentCount"></p>
+  <div id="studentSend"></div>
+  ${ME.role==='principal'?`<h3>Add Student (Manual)</h3>
+  <p class="muted">Add one student by hand. The ID (username) will be the roll number. Leave the password blank for an automatic password. After adding, the welcome message with LMS link, ID and password will open below for sending by WhatsApp / SMS.</p>
+  <div class="row">
+    <input id="nsRoll" inputmode="numeric" maxlength="4" placeholder="Roll number (e.g. 1234)" style="max-width:190px">
+    <input id="nsName" placeholder="Student name" style="flex:1;min-width:180px">
+    <input id="nsFather" placeholder="Father name" style="flex:1;min-width:180px">
+  </div>
+  <div class="row">
+    <select id="nsYear"><option>First Year</option><option>Second Year</option></select>
+    <select id="nsGroup"><option>PRE-MEDICAL</option><option>PRE-ENGINEERING</option><option>ICS</option></select>
+    <input id="nsSection" placeholder="Section (optional)" style="max-width:170px">
+    <select id="nsCat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
+  </div>
+  <div class="row">
+    <input id="nsMobile" type="tel" placeholder="Parent mobile (for WhatsApp / SMS)" style="flex:1;min-width:210px">
+    <input id="nsEmail" type="email" placeholder="Parent email (optional)" style="flex:1;min-width:210px">
+    <input id="nsPw" placeholder="Password (optional, automatic if blank)" style="flex:1;min-width:230px">
+  </div>
+  <button class="btn" onclick="addStudentManual()">Add Student</button><div id="addStudentMsg"></div>
+  <h3>Bulk Import Students</h3><p class="muted">Upload the students JSON file given by Muse. Temporary passwords are shown once — give each student only their own.</p>
   <input type="file" id="impFile" accept=".json"><button class="btn" onclick="importStudents()">Import students</button>
   <button class="btn alt" onclick="exportStudents()">Export backup JSON</button><div id="m"></div>`:''}
-  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th>${ME.role==='principal'?'<th>Parent mobile (Principal only)</th><th>Actions</th>':''}</tr>
-  ${d.students.map(s=>`<tr><td>${esc(s.rollNumber)}</td><td>${esc(s.name)}${s.withdrawn?' <b class="err">Withdrawn</b>':''}</td><td>${esc(s.class)} ${esc(s.section||'')}</td><td>${esc(s.category)}</td>
-  ${ME.role==='principal'?`<td>${esc(s.parentMobile||'—')}</td><td>
-    <button class="btn alt" onclick="editStudent('${s.id}')">Edit</button> <button class="btn alt" onclick="resetStudentPw('${s.id}')">Reset password</button>
-    <button class="btn alt" onclick="toggleWithdraw('${s.id}',${!s.withdrawn})">${s.withdrawn?'Reactivate':'Withdraw'}</button>
-    <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`).join('')}
+  <div style="overflow:auto"><table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th>${ME.role==='principal'?'<th>Parent mobile (Principal only)</th><th>Actions</th>':''}</tr>
+  <tbody id="studentRows"></tbody>
   </table></div></div>`;
+  filterStudents();
+};
+window.addStudentManual=async()=>{
+  const val=id=>($('#'+id)?.value||'').trim();
+  const roll=val('nsRoll'), name=val('nsName');
+  const m=$('#addStudentMsg');
+  if(!/^\d{1,4}$/.test(roll)){msg(m,'Enter a valid roll number (numbers only, up to 4 digits).');return;}
+  if(!name){msg(m,'Enter the student name.');return;}
+  try{
+    const r=await post('/students/add',{rollNumber:roll,name,fatherName:val('nsFather'),
+      class:val('nsYear')+' '+val('nsGroup'),section:val('nsSection'),group:val('nsGroup'),category:val('nsCat'),
+      parentMobile:val('nsMobile'),parentEmail:val('nsEmail'),password:val('nsPw')});
+    const st=r.student;
+    window._students=[...(window._students||[]),st].sort((a,b)=>a.rollNumber.localeCompare(b.rollNumber));
+    const h=document.querySelector('.card h2'); if(h)h.textContent='Students ('+window._students.length+')';
+    window._studentFilter='active'; filterStudents();
+    ['nsRoll','nsName','nsFather','nsSection','nsMobile','nsEmail','nsPw'].forEach(id=>{const e=$('#'+id);if(e)e.value='';});
+    msg(m,'Student added: '+st.rollNumber+' — '+st.name+'. Send the welcome message below.',true);
+    showStudentSend({name:st.name,username:st.username||st.rollNumber,rollNumber:st.rollNumber,password:st.temporaryPassword,mobile:st.parentMobile,category:st.category});
+  }catch(e){msg(m,e.message);}
 };
 window.importStudents=async()=>{try{const rows=await readJsonFile($('#impFile'));const r=await post('/import/students',{students:rows});
   $('#m').innerHTML=`<p class="ok">Added ${r.added}, updated ${r.updated}. ${esc(r.note)}</p>`+
-  (r.issued.length?`<table><tr><th>Roll</th><th>Name</th><th>Temporary password</th></tr>${r.issued.map(x=>`<tr><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td><b>${x.temporaryPassword}</b></td></tr>`).join('')}</table>`:'');
+  (window._issued=r.issued, r.issued.length?`<table><tr><th>Roll</th><th>Name</th><th>Temporary password</th><th>Send Welcome</th></tr>${r.issued.map((x,i)=>`<tr><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td><b>${x.temporaryPassword}</b></td><td><button class="btn" onclick="sendIssuedWelcome(${i})">Send WhatsApp / SMS</button></td></tr>`).join('')}</table>`:'');
 }catch(e){msg($('#m'),e.message);}};
+window.sendIssuedWelcome=i=>{const x=(window._issued||[])[i];if(x)showStudentSend({name:x.name,username:x.rollNumber,rollNumber:x.rollNumber,password:x.temporaryPassword,mobile:x.parentMobile,category:x.category});};
 window.exportStudents=async()=>{const d=await api('/export/students');download('tahir-students-backup.json',JSON.stringify(d,null,2),'application/json');};
-window.resetStudentPw=async id=>{const r=await post('/students/reset-password',{studentId:id});alert('Username '+r.username+'\nTemporary password: '+r.temporaryPassword);};
-window.toggleWithdraw=async(id,w)=>{await post('/students/update',{id,withdrawn:w});shell();}; window.editStudent=async id=>{const s=(window._students||[]).find(x=>x.id===id)||{}; const name=prompt('Name',s.name||''); if(name===null)return; const fatherName=prompt('Father name',s.fatherName||''); if(fatherName===null)return; const cls=prompt('Class',s.class||''); if(cls===null)return; const section=prompt('Section',s.section||''); if(section===null)return; const group=prompt('Group',s.group||''); if(group===null)return; const category=prompt('Category',s.category||''); if(category===null)return; const parentMobile=prompt('Parent mobile',s.parentMobile||''); if(parentMobile===null)return; await post('/students/update',{id,name,fatherName,class:cls,section,group,category,parentMobile}); shell();};
+window.resetStudentPw=async id=>{const s=(window._students||[]).find(x=>x.id===id)||{};if(!confirm('Reset password for '+(s.name||'this student')+'? The old password will stop working.'))return;const r=await post('/students/reset-password',{studentId:id});s.temporaryPassword=r.temporaryPassword;s.passwordChanged=false;showStudentSend({name:s.name,username:r.username,rollNumber:s.rollNumber,password:r.temporaryPassword,mobile:s.parentMobile,category:s.category});};
+window.toggleWithdraw=async(id,w)=>{
+  const s=(window._students||[]).find(x=>x.id===id)||{};
+  let reason='';
+  if(w){ if(!confirm('Withdraw '+(s.name||'this student')+' ('+(s.rollNumber||'')+')?\n\nThe student will move to the Withdrawn Students list, LMS login will be blocked, and records will be retained. The student can be reactivated later.'))return;
+    reason=prompt('Reason for withdrawal (optional)','')||''; }
+  else if(!confirm('Reactivate '+(s.name||'this student')+' ('+(s.rollNumber||'')+')?\n\nThe student will return to Active Students and the same ID and password will work again.'))return;
+  try{await post('/students/update',{id,withdrawn:w,reason});window._studentFilter=w?'withdrawn':'active';shell();}
+  catch(e){alert(e.message);}
+}; window.editStudent=async id=>{const s=(window._students||[]).find(x=>x.id===id)||{}; const name=prompt('Name',s.name||''); if(name===null)return; const fatherName=prompt('Father name',s.fatherName||''); if(fatherName===null)return; const cls=prompt('Class',s.class||''); if(cls===null)return; const section=prompt('Section',s.section||''); if(section===null)return; const group=prompt('Group',s.group||''); if(group===null)return; const category=prompt('Category',s.category||''); if(category===null)return; const parentMobile=prompt('Parent mobile',s.parentMobile||''); if(parentMobile===null)return; await post('/students/update',{id,name,fatherName,class:cls,section,group,category,parentMobile}); shell();};
 window.toggleOverride=async(id,o)=>{await post('/students/update',{id,practiceOverride:o});shell();};
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();}
 
@@ -268,7 +386,7 @@ VIEWS.attendance=async v=>{
     <button class="btn alt" onclick="shell()">Show</button><div id="list"></div></div>`;
   const cat=new URLSearchParams(location.search).get('cat');
   const rows=s.students.filter(x=>!x.withdrawn);
-  $('#list').innerHTML=`<table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th></tr>
+  $('#list').innerHTML=`<table><tr><th>Roll</th><th>Name</th><th>Class</th><th>Category</th><th>Status</th><th>Status</th></tr>
   ${rows.map(x=>`<tr data-cat="${esc(x.category)}"><td>${x.rollNumber}</td><td>${esc(x.name)}</td><td>${esc(x.class)}</td><td>${esc(x.category)}</td>
   <td><select id="att_${x.id}"><option>Present</option><option>Absent</option><option>Leave</option></select></td></tr>`).join('')}</table>
   <button class="btn" onclick="saveAttendance()">Save attendance</button><div id="m"></div>`;
