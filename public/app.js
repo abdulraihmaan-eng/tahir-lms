@@ -336,12 +336,12 @@ U('Reading and Thinking Skills',[['Vocabulary in Context','E',0,['Synonym','Anto
 U('Formal and Lexical Aspect of Language',[['Grammar & Verb Forms','E',0,['Grammar','Verb Correction']]]),
 U('Writing Skills',[['Sentence Structure & Errors','E',0,['Find the Error']]])],
 'Logical Reasoning':[
-U('Critical Thinking',[['Classification','L',4,null],['Syllogism','L',8,null]]),
-U('Letter and Symbols Series',[['Series','L',1,null],['Coding and Decoding','L',2,null]]),
-U('Logical Deductions',[['Blood Relations','L',5,null],['Direction Sense','L',6,null]]),
-U('Logical Problems',[['Ranking and Order','L',7,null],['Age and Time','L',9,null]]),
-U('Course of Action',[['Logical Conclusions (related practice)','L',8,null]]),
-U('Cause and Effect',[['Classification (related practice)','L',4,null]])]
+U('Critical Thinking',[['Critical Thinking','L',1,['Critical Thinking']],['Classification','L',4,['Classification']],['Syllogism','L',8,['Syllogism']]]),
+U('Letter and Symbols Series',[['Letter/Symbols Series','L',2,['Letter/Symbols Series']],['Series','L',1,['Number Series','Letter Series']],['Coding and Decoding','L',2,['Coding']]]),
+U('Logical Deductions',[['Logical Deductions','L',3,['Logical Deductions']],['Blood Relations','L',5,['Blood Relations']],['Direction Sense','L',6,['Direction']]]),
+U('Logical Problems',[['Logical Problems','L',4,['Logical Problems']],['Ranking and Order','L',7,['Ranking']],['Age and Time','L',9,['Age']]]),
+U('Course of Action',[['Course of Action','L',5,['Course of Action']]]),
+U('Cause and Effect',[['Cause and Effect','L',6,['Cause and Effect']]])]
 };
 
 /* Unit order: First Year units first (in chapter-number order), then Second Year units.
@@ -449,7 +449,7 @@ window.loadDbUnits=async()=>{
       const n=u.groups.reduce((a,g)=>a+groupSubtopics(subj,g).reduce((x,y)=>x+y.n,0),0);
       const yr=unitYearLabel(u);
       return {value:String(i),label:`Unit ${String(pos+1).padStart(2,'0')}: ${u.name}${yr?' — '+yr:''} (${n} MCQs)`};}));
-    $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning is arranged by topic. Separate question-bank topics for Course of Action and Cause and Effect are not yet available, so related practice topics are shown for those units.':'Select a unit to view its topics and subtopics. If no unit is selected, MCQs from the complete subject will be included.';
+    $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning is arranged by unit, topic and subtopic. Each unit contains more than 100 MCQs.':'Select a unit to view its topics and subtopics. If no unit is selected, MCQs from the complete subject will be included.';
   }else{
     $('#dUnitLabel').textContent='Full Chapter (in order from Chapter 01)';
     sel.innerHTML=window._pickList(sortChapters(Object.keys(window._trees[subj])).map(c=>{
