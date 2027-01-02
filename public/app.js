@@ -344,8 +344,8 @@ U('Course of Action',[['Logical Conclusions (related practice)','L',8,null]]),
 U('Cause and Effect',[['Classification (related practice)','L',4,null]])]
 };
 
-/* Unit tarteeb: pehle First Year units (chapter number ki tarteeb mein), phir Second Year units.
-   Mixed unit (First+Second) First Year walon ke saath apne First Year chapter par ayega. */
+/* Unit order: First Year units first (in chapter-number order), then Second Year units.
+   A mixed unit (First + Second Year) is placed with the First Year units at its First Year chapter. */
 const unitYearKey=u=>{
   const ys=u.groups.map(g=>g[1]);
   if(ys.includes('F'))return[0,Math.min(...u.groups.filter(g=>g[1]==='F').map(g=>g[2]||999))];
@@ -403,7 +403,7 @@ window.loadChapters=async pre=>{
 };
 window.loadTopics=pre=>{
   const subj=$('#'+pre+'Subj').value, topic=$('#'+pre+'Topic');
-  const chs=pre==='d'?[...$('#dChap').selectedOptions].map(o=>o.value):[$('#'+pre+'Chap').value];
+  const chs=pre==='d'?window._pickVals('dChap'):[$('#'+pre+'Chap').value];
   const topics={}; chs.forEach(ch=>Object.assign(topics,(window._trees[subj]||{})[ch]||{}));
   topic.innerHTML='<option value="">Select Topic</option>'+sortTopics(Object.keys(topics)).map(t=>`<option>${esc(t)}</option>`).join('');
 };
@@ -413,18 +413,24 @@ window.saveManualMcq=async testId=>{try{
     correctAnswer:$('#qAns').value,timerSeconds:$('#qTimer').value,hint:$('#qHint').value,explanation:$('#qExp').value});
   msg($('#m3'),'MCQ saved',true);setTimeout(shell,700);
 }catch(e){msg($('#m3'),e.message);}};
+window._pickVals=id=>[...document.querySelectorAll('#'+id+' input:checked')].map(x=>x.value);
+window._pickList=items=>items.length?items.map(x=>`<label class="pick-item"><input type="checkbox" value="${esc(x.value)}"><span>${esc(x.label)}</span></label>`).join(''):'<p class="muted pick-empty">No items available.</p>';
+window.clearPick=(id,fn)=>{document.querySelectorAll('#'+id+' input:checked').forEach(x=>x.checked=false);if(fn)window[fn]();};
 window.dbSelect=async(testId,category)=>{
   const defMode=/mdcat|nums/i.test(category)?'mdcat':'full';
   $('#work').innerHTML=`<div class="card"><h3>Select from Database → Scheduled Test</h3>
-  <p class="muted">Option 1: <b>MDCAT Syllabus</b> — sara syllabus unit-wise, Unit &gt; Topic &gt; Subtopic select karein. Option 2: <b>Full Chapter</b> — pura chapter Chapter 01 se tarteeb mein, phir topic/subtopic.</p>
+  <p class="muted">Option 1: <b>MDCAT Syllabus</b> — the complete syllabus arranged by Unit, Topic and Subtopic. Option 2: <b>Full Chapter</b> — complete chapters in order from Chapter 01, followed by Topic and Subtopic.</p>
+  <p class="muted">Scroll within each list to view all items. Tick one or more items to select them. If nothing is ticked in a list, all items in that list are included.</p>
   <div class="row">
   <div><label>Syllabus Option</label><select id="dMode" onchange="loadDbUnits()">
     <option value="mdcat" ${defMode==='mdcat'?'selected':''}>1) MDCAT Syllabus (Unit-wise)</option>
     <option value="full" ${defMode==='full'?'selected':''}>2) Full Chapter</option></select></div>
   <div><label>Subject</label><select id="dSubj" onchange="loadDbUnits()"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select></div>
-  <div><label id="dUnitLabel">Unit</label><select id="dChap" multiple size="8" onchange="loadDbTopics()"></select></div>
-  <div><label>Topic</label><select id="dTopic" multiple size="8" onchange="loadDbSubtopics()"></select></div>
-  <div><label>Subtopic</label><select id="dSubtopic" multiple size="8"></select></div>
+  </div>
+  <div class="db-grid">
+  <div><div class="pick-head"><label id="dUnitLabel">Unit</label><button type="button" class="pick-clear" onclick="clearPick('dChap','loadDbTopics')">Clear</button></div><div id="dChap" class="picklist" onchange="loadDbTopics()"></div></div>
+  <div><div class="pick-head"><label>Topic</label><button type="button" class="pick-clear" onclick="clearPick('dTopic','loadDbSubtopics')">Clear</button></div><div id="dTopic" class="picklist" onchange="loadDbSubtopics()"></div></div>
+  <div><div class="pick-head"><label>Subtopic</label><button type="button" class="pick-clear" onclick="clearPick('dSubtopic')">Clear</button></div><div id="dSubtopic" class="picklist"></div></div>
   </div><div class="row">
   <input id="dQ" placeholder="Search question"><select id="dLimit"><option>50</option><option>100</option><option selected>200</option><option>500</option></select></div>
   <p class="muted" id="dNote"></p>
@@ -437,47 +443,47 @@ window.loadDbUnits=async()=>{
   if(!subj){sel.innerHTML='';return;}
   if(!window._trees[subj]){const d=await api('/practice/meta?subject='+encodeURIComponent(subj));window._trees[subj]=d.tree[subj]||{};}
   if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
-    $('#dUnitLabel').textContent='MDCAT Unit (First Year pehle, phir Second Year)';
-    sel.innerHTML=mdcatUnitOrder(subj).map((i,pos)=>{
+    $('#dUnitLabel').textContent='MDCAT Unit (First Year, then Second Year)';
+    sel.innerHTML=window._pickList(mdcatUnitOrder(subj).map((i,pos)=>{
       const u=MDCAT_SYLLABUS[subj][i];
       const n=u.groups.reduce((a,g)=>a+groupSubtopics(subj,g).reduce((x,y)=>x+y.n,0),0);
       const yr=unitYearLabel(u);
-      return `<option value="${i}">Unit ${String(pos+1).padStart(2,'0')}: ${esc(u.name)}${yr?' — '+yr:''} (${n} MCQs)</option>`;}).join('');
-    $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning topic-wise hai. Course of Action / Cause and Effect ke alag bank topics abhi nahi, un mein related practice topics show hain.':'Unit select karein, aage uske Topics aur Subtopics show honge. Kuch select na karein to pure subject ke MCQs ayenge.';
+      return {value:String(i),label:`Unit ${String(pos+1).padStart(2,'0')}: ${u.name}${yr?' — '+yr:''} (${n} MCQs)`};}));
+    $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning is arranged by topic. Separate question-bank topics for Course of Action and Cause and Effect are not yet available, so related practice topics are shown for those units.':'Select a unit to view its topics and subtopics. If no unit is selected, MCQs from the complete subject will be included.';
   }else{
-    $('#dUnitLabel').textContent='Full Chapter (Chapter 01 se tarteeb mein)';
-    sel.innerHTML=sortChapters(Object.keys(window._trees[subj])).map(c=>{
+    $('#dUnitLabel').textContent='Full Chapter (in order from Chapter 01)';
+    sel.innerHTML=window._pickList(sortChapters(Object.keys(window._trees[subj])).map(c=>{
       const n=Object.values(window._trees[subj][c]).reduce((a,b)=>a+b,0);
-      return `<option value="${esc(c)}">${esc(chapLabel(c))} (${n} MCQs)</option>`;}).join('');
-    $('#dNote').textContent=mode==='mdcat'?'Is subject ka MDCAT unit syllabus nahi hai (Maths/Computer ECAT ke hain), is liye Full Chapter show hai.':'Chapter select karein, aage Topics aur Subtopics show honge. Subtopic select na karein to pura chapter ayega.';
+      return {value:c,label:`${chapLabel(c)} (${n} MCQs)`};}));
+    $('#dNote').textContent=mode==='mdcat'?'This subject is not part of the MDCAT unit syllabus (Mathematics and Computer Science are ECAT subjects), so the Full Chapter option is shown.':'Select a chapter to view its topics and subtopics. If no subtopic is selected, the complete chapter will be included.';
   }
   loadDbTopics();
 };
 window._dbGroups=()=>{
   const subj=$('#dSubj').value, mode=$('#dMode').value;
   if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
-    const units=[...$('#dChap').selectedOptions].map(o=>parseInt(o.value));
+    const units=window._pickVals('dChap').map(v=>parseInt(v));
     const list=units.length?units:mdcatUnitOrder(subj);
     const out=[];
     list.forEach(i=>MDCAT_SYLLABUS[subj][i].groups.forEach((g,j)=>out.push({key:i+'|'+j,unit:i,label:'Unit '+String(mdcatUnitNo(subj,i)).padStart(2,'0')+' · '+g[0],group:g})));
     return out;
   }
-  const chs=[...$('#dChap').selectedOptions].map(o=>o.value);
+  const chs=window._pickVals('dChap');
   const list=chs.length?chs:sortChapters(Object.keys(window._trees[subj]||{}));
   return list.map(ch=>({key:'ch|'+ch,unit:ch,label:chapLabel(ch),chapter:ch}));
 };
 window.loadDbTopics=()=>{
   const subj=$('#dSubj').value; if(!subj)return;
   const groups=window._dbGroups();
-  $('#dTopic').innerHTML=groups.map(g=>{
+  $('#dTopic').innerHTML=window._pickList(groups.map(g=>{
     let n=0;
     if(g.group)n=groupSubtopics(subj,g.group).reduce((a,x)=>a+x.n,0);
     else n=Object.values(window._trees[subj][g.chapter]||{}).reduce((a,b)=>a+b,0);
-    return `<option value="${esc(g.key)}">${esc(g.label)} (${n} MCQs)</option>`;}).join('');
+    return {value:g.key,label:`${g.label} (${n} MCQs)`};}));
   loadDbSubtopics();
 };
 window._dbSelectedGroups=()=>{
-  const all=window._dbGroups(), picked=[...$('#dTopic').selectedOptions].map(o=>o.value);
+  const all=window._dbGroups(), picked=window._pickVals('dTopic');
   return picked.length?all.filter(g=>picked.includes(g.key)):all;
 };
 window.loadDbSubtopics=()=>{
@@ -488,14 +494,14 @@ window.loadDbSubtopics=()=>{
       :sortTopics(Object.keys(window._trees[subj][g.chapter]||{})).map(tp=>({chapter:g.chapter,topic:tp,n:window._trees[subj][g.chapter][tp]}));
     subs.forEach(x=>seen.set(x.chapter+'\0'+x.topic,x));
   }
-  $('#dSubtopic').innerHTML=[...seen.values()].map(x=>
-    `<option value="${esc(JSON.stringify([x.chapter,x.topic]))}">${esc(x.topic)} — ${esc(chapLabel(x.chapter))} (${x.n})</option>`).join('');
+  $('#dSubtopic').innerHTML=window._pickList([...seen.values()].map(x=>
+    ({value:JSON.stringify([x.chapter,x.topic]),label:`${x.topic} — ${chapLabel(x.chapter)} (${x.n})`})));
 };
 window._dbPairs=()=>{
   const subj=$('#dSubj').value; if(!subj)return [];
-  const picked=[...$('#dSubtopic').selectedOptions].map(o=>JSON.parse(o.value));
+  const picked=window._pickVals('dSubtopic').map(v=>JSON.parse(v));
   if(picked.length)return picked;
-  const unitPicked=$('#dChap').selectedOptions.length||$('#dTopic').selectedOptions.length;
+  const unitPicked=window._pickVals('dChap').length||window._pickVals('dTopic').length;
   if(!unitPicked)return [];
   const seen=new Map();
   for(const g of window._dbSelectedGroups()){
