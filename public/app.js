@@ -264,6 +264,102 @@ window.importMcqs=async()=>{
   }
   msg($('#m2'),'Imported '+total+' MCQs',true);
 };
+
+/* ---- Chapter order: Chapter 01, 02, 03 ... (First Year before Second Year) ---- */
+const chapKey=c=>{const m=String(c).match(/(First|Second) Year (?:Chapter|Unit) (\d+)|^Chapter (\d+)/);return m?[(m[1]==='Second'?1:0),parseInt(m[2]||m[3])]:[2,999];};
+const sortChapters=a=>[...a].sort((x,y)=>{const kx=chapKey(x),ky=chapKey(y);return kx[0]-ky[0]||kx[1]-ky[1]||String(x).localeCompare(String(y));});
+const chapLabel=c=>String(c).replace(/(Chapter|Unit) (\d+)(?=:)/,(m,w,n)=>w+' '+String(n).padStart(2,'0'));
+const sortTopics=a=>[...a].sort((x,y)=>String(x).localeCompare(String(y),undefined,{numeric:true}));
+
+/* ---- New MDCAT syllabus (PMDC Uniform Curriculum, used 2026): Unit > Topic > Subtopic ----
+   Group = [Topic label, year F/S/L/E, book chapter no., subtopic patterns in bank topic names (null = all)].
+   E = all English book units. Subtopics are the bank topics under each MDCAT topic. */
+const U=(name,groups)=>({name,groups});
+const MDCAT_SYLLABUS={
+Biology:[
+U('Acellular Life',[['Viruses & HIV','F',2,['Structure of Viruses','Viral Replication']]]),
+U('Bioenergetics',[['Cellular Respiration','F',6,['Aerobic Respiration','Electron Transport','Anaerobic Respiration']]]),
+U('Biological Molecules',[['Biological Molecules','F',4,['Carbohydrates','Lipids','Proteins','Nucleic Acids']]]),
+U('Cell Structure & Function',[['Cell & Organelles','F',3,['Prokaryotic','Cell Wall','Plasma Membrane','Membrane Transport','Cytoplasm','Nucleus','Ribosomes','Endoplasmic','Golgi','Lysosomes','Vacuoles','Mitochondria','Chloroplast','Cytoskeleton','Peroxisomes']]]),
+U('Coordination & Control',[['Nervous Coordination','S',15,['Basic Elements','Structure of Neuron','Types of Neurons','Reflex Arc','Generation and Transmission','Velocities','Synaptic','Neurotransmitters','Central Nervous','Peripheral Nervous','Divisions of the PNS']],['Endocrine Coordination','S',16,null]]),
+U('Enzymes',[['Enzymes','F',5,null]]),
+U('Evolution',[['Evolution','S',24,null]]),
+U('Reproduction',[['Human Reproduction','S',17,null]]),
+U('Support & Movement',[['Skeleton','F',12,['Functions of the Skeleton','Bone and Cartilage','Axial','Joints','Skeletal Disorders']],['Muscles','F',12,['Types of Muscles','Structure of Skeletal','Sliding Filament','Neuromuscular','Muscle Fatigue','Muscular Disorders']]]),
+U('Inheritance',[['Inheritance','S',18,null],['Chromosome & Gene','S',19,['Morphology of Chromosomes','Chemical Composition','Concept of Genes']]]),
+U('Circulation',[['Heart','F',11,['Blood and Overview','Structure and Functioning of Heart','Circulation of Blood','Control of Heartbeat']],['Blood Vessels & Lymphatic System','F',11,['Blood Vessels','Circulatory Pathways','Blood Pressure','Cardiovascular','Lymphatic']]]),
+U('Immunity',[['Immunity','S',21,null]]),
+U('Respiration',[['Human Respiration','F',10,null]]),
+U('Digestion',[['Human Digestion','F',9,null]]),
+U('Homeostasis',[['Homeostasis','S',13,null],['Kidney & Excretion','S',14,null]]),
+U('Biotechnology',[['Biotechnology','S',20,null]])],
+Chemistry:[
+U('Introduction / Fundamental Concepts',[['Stoichiometry & Mole Concept','F',4,null]]),
+U('Atomic Structure',[['Atomic Structure','F',2,null]]),
+U('Gases',[['Gases','F',5,['5.1 Properties of Gases','5.2 Ideal Gas']]]),
+U('Liquids',[['Liquids','F',5,['5.3 Properties of Liquids','5.4 Intermolecular','5.5 Surface Tension','5.6 Viscosity','5.7 Evaporation','5.8 Vapour Pressure','5.9 Boiling Point','5.10 Energetics of Phase']]]),
+U('Solid',[['Solids','F',5,['5.11 Solids','5.12 Types of Solids']]]),
+U('Chemical Equilibrium',[['Chemical Equilibrium','F',8,null],['Common Ion, Buffer & Solubility Product','F',9,['9.6 Common Ion','9.7 Buffer','9.8 Solubility Product']]]),
+U('Reaction Kinetics',[['Reaction Kinetics','F',7,null]]),
+U('Thermochemistry & Energetics',[['Chemical Energetics','F',6,['6.1 Enthalpy','6.2 Energy Profile','6.3 Standard Enthalpy','6.4 Bond Energy','6.5 Enthalpy Change of Reaction','6.6 Measurement','6.7 Enthalpy Change and Calorie','6.8 Hess','6.9 Energetics of Solution','6.10 Born-Haber']]]),
+U('Electrochemistry',[['Electrochemistry','F',10,['Oxidation, Reduction','Oxidation Number','Disproportionation','Oxidizing Agent','Balancing of Redox','Electrolytic Cell','Redox Reactions in Electrolysis','Mass of a Substance','Avogadro','Electrode Potentials','Standard Hydrogen','Standard Electrode','Electrochemical Cell','Applications of E','Variation of E','Activity Series']]]),
+U('Chemical Bonding',[['Chemical Bonding','F',3,null]]),
+U('S- and P-Block Elements',[['Periodic Table & Periodic Properties','F',1,null],['Group 2 Elements','S',17,null]]),
+U('Transition Elements',[['Transition Metals','S',18,null]]),
+U('Fundamental Principles of Organic Chemistry',[['Basics of Organic Chemistry','S',19,null]]),
+U('Chemistry of Hydrocarbons',[['Aliphatic Hydrocarbons','F',11,null],['Aromatic Hydrocarbons','S',20,null]]),
+U('Alkyl Halides',[['Halogenoalkanes','S',21,['Preparation of Halogenoalkanes','Reactivity of Halogenoalkanes','Reactions of Halogenoalkanes','Examples of Reactions']]]),
+U('Alcohols and Phenols',[['Hydroxy Compounds','S',22,null]]),
+U('Aldehydes and Ketones',[['Carbonyl Compounds','S',23,['Carbonyl Compounds','Chemistry of Carbonyl','Reactions of Carbonyl']]]),
+U('Carboxylic Acids',[['Carboxylic Acids & Derivatives','S',23,['Carboxylic Acids','Reactions of Carboxylic','Relative Acidities','Esters','Acyl Chlorides','Hydrolysis of Acyl']]]),
+U('Macromolecules',[['Polymers','S',26,null],['Biochemistry','S',27,null]]),
+U('Industrial Chemistry',[['Medicine, Agriculture & Industry','S',32,null]])],
+Physics:[
+U('Vectors and Equilibrium',[['Vectors & Equilibrium','F',2,['Scalars and Vectors','Vector Addition','Resolution into Components','Resultant','Dot and Cross','Equilibrium of Forces']]]),
+U('Force and Motion',[['Force & Motion','F',2,['Displacement, Velocity','Motion Graphs','Equations of Uniformly','Free Fall','Projectile','Newton','Weight, Normal','Connected Bodies','Apparent Weight','Inclined Plane','Momentum and Impulse','Conservation of Momentum','Friction']]]),
+U('Work and Energy',[['Work, Energy & Power','F',4,null]]),
+U('Rotational and Circular Motion',[['Circular & Rotational Motion','F',3,null]]),
+U('Fluid Dynamics',[['Fluid Dynamics','F',5,['Density and Pressure','Pascal','Archimedes','Fluid Flow','Bernoulli','Viscosity']]]),
+U('Waves',[['Waves','F',7,['Wave Motion','Speed of Sound','Superposition','Reflection and Refraction of Waves','Stationary Waves','Vibration of Strings','Organ Pipes','Beats','Doppler','Sound Intensity','Diffraction of Waves']],['Simple Harmonic Motion','S',2,null]]),
+U('Thermodynamics',[['Heat & Thermodynamics','F',6,null],['Kinetic Theory of Gases','S',1,['Brownian','Kinetic Theory of Gases','Pressure in a Gas','Average Translational']]]),
+U('Electrostatics',[['Electrostatics','F',9,['Electric Charge','Coulomb','Electric Field Intensity','Electric Field Lines','Electric Flux','Electric Potential and Potential','Electric Potential Energy','Equipotential','Capacitance','Series and Parallel Capacitors','Energy Stored']],['Capacitors','S',4,null]]),
+U('Current Electricity',[['Current Electricity','F',9,['Electric Current','Drift Velocity','Resistance and Resistivity','Temperature Dependence','EMF','Series and Parallel Resistors','Kirchhoff','Wheatstone','Electrical Power']]]),
+U('Electromagnetism',[['Electromagnetism','F',10,['Magnetic Field and Magnetic Flux','Magnetic Force','Torque on a Coil','Magnetic Field Due to Currents']]]),
+U('Electromagnetic Induction',[['Electromagnetic Induction','F',10,['Electromagnetic Induction','AC Generator, Transformer']]]),
+U('Alternating Current',[['Alternating Current','S',5,null]]),
+U('Electronics',[['Rectification & Semiconductors','S',5,['Rectification']],['Quantum Basis of Electronics','S',6,['Quantum Theory','Photoelectric']]]),
+U('Dawn of Modern Physics',[['Modern Physics','S',6,['Quantum Theory','Photoelectric','Compton','Wave Nature','Wave-Particle','Electron Microscope','Uncertainty']]]),
+U('Atomic Spectra',[['Atomic Spectra','S',6,['Atomic Spectra']]]),
+U('Nuclear Physics',[['Nuclear Physics','F',12,['Atomic Nucleus','Nuclear Size','Radioactivity','Half-Life','Mass Defect','Nuclear Fission','Nuclear Fusion','Radiation Detection']],['Nuclear Physics (Second Year)','S',7,null]])],
+English:[
+U('Reading and Thinking Skills',[['Vocabulary in Context','E',0,['Synonym','Antonym']]]),
+U('Formal and Lexical Aspect of Language',[['Grammar & Verb Forms','E',0,['Grammar','Verb Correction']]]),
+U('Writing Skills',[['Sentence Structure & Errors','E',0,['Find the Error']]])],
+'Logical Reasoning':[
+U('Critical Thinking',[['Classification','L',4,null],['Syllogism','L',8,null]]),
+U('Letter and Symbols Series',[['Series','L',1,null],['Coding and Decoding','L',2,null]]),
+U('Logical Deductions',[['Blood Relations','L',5,null],['Direction Sense','L',6,null]]),
+U('Logical Problems',[['Ranking and Order','L',7,null],['Age and Time','L',9,null]]),
+U('Course of Action',[['Logical Conclusions (related practice)','L',8,null]]),
+U('Cause and Effect',[['Classification (related practice)','L',4,null]])]
+};
+const resolveChapter=(subj,year,num)=>{
+  const keys=Object.keys(window._trees[subj]||{});
+  if(year==='E')return sortChapters(keys);
+  const pre=year==='L'?('Chapter '+num+':'):((year==='F'?'First':'Second')+' Year ');
+  return keys.filter(c=>year==='L'?c.startsWith(pre):(c.startsWith(pre)&&new RegExp('(Chapter|Unit) '+num+':').test(c)));
+};
+const groupSubtopics=(subj,g)=>{
+  const out=[];
+  for(const ch of resolveChapter(subj,g[1],g[2])){
+    for(const tp of sortTopics(Object.keys((window._trees[subj]||{})[ch]||{}))){
+      if(!g[3]||g[3].some(p=>tp.toLowerCase().includes(String(p).toLowerCase())))
+        out.push({chapter:ch,topic:tp,n:window._trees[subj][ch][tp]});
+    }
+  }
+  return out;
+};
+
 window.manualMcq=testId=>{
   $('#work').innerHTML=`<div class="card"><h3>Add Manual MCQ</h3><div class="row">
   <select id="qSubj" onchange="loadChapters('q')"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select>
@@ -283,13 +379,13 @@ window.loadChapters=async pre=>{
   chap.innerHTML='<option value="">Select Chapter</option>'; topic.innerHTML='<option value="">Select Topic</option>';
   if(!subj)return;
   if(!window._trees[subj]){const d=await api('/practice/meta?subject='+encodeURIComponent(subj));window._trees[subj]=d.tree[subj]||{};}
-  chap.innerHTML=(pre==='d'?'':'<option value="">Select Chapter</option>')+Object.keys(window._trees[subj]).map(c=>`<option>${esc(c)}</option>`).join('');
+  chap.innerHTML='<option value="">Select Chapter</option>'+sortChapters(Object.keys(window._trees[subj])).map(c=>`<option value="${esc(c)}">${esc(chapLabel(c))}</option>`).join('');
 };
 window.loadTopics=pre=>{
   const subj=$('#'+pre+'Subj').value, topic=$('#'+pre+'Topic');
   const chs=pre==='d'?[...$('#dChap').selectedOptions].map(o=>o.value):[$('#'+pre+'Chap').value];
   const topics={}; chs.forEach(ch=>Object.assign(topics,(window._trees[subj]||{})[ch]||{}));
-  topic.innerHTML=(pre==='d'?'':'<option value="">Select Topic</option>')+Object.keys(topics).map(t=>`<option>${esc(t)}</option>`).join('');
+  topic.innerHTML='<option value="">Select Topic</option>'+sortTopics(Object.keys(topics)).map(t=>`<option>${esc(t)}</option>`).join('');
 };
 window.saveManualMcq=async testId=>{try{
   await post('/mcqs',{testId:testId||null,subject:$('#qSubj').value,category:$('#qCat').value,chapter:$('#qChap').value,topic:$('#qTopic').value,
@@ -298,18 +394,101 @@ window.saveManualMcq=async testId=>{try{
   msg($('#m3'),'MCQ saved',true);setTimeout(shell,700);
 }catch(e){msg($('#m3'),e.message);}};
 window.dbSelect=async(testId,category)=>{
-  $('#work').innerHTML=`<div class="card"><h3>Select from Database → Scheduled Test</h3><div class="row">
-  <select id="dSubj" onchange="loadChapters('d')"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select>
-  <select id="dChap" multiple size="6" onchange="loadTopics('d')"></select><select id="dTopic" multiple size="6"></select>
+  const defMode=/mdcat|nums/i.test(category)?'mdcat':'full';
+  $('#work').innerHTML=`<div class="card"><h3>Select from Database → Scheduled Test</h3>
+  <p class="muted">Option 1: <b>MDCAT Syllabus</b> — sara syllabus unit-wise, Unit &gt; Topic &gt; Subtopic select karein. Option 2: <b>Full Chapter</b> — pura chapter Chapter 01 se tarteeb mein, phir topic/subtopic.</p>
+  <div class="row">
+  <div><label>Syllabus Option</label><select id="dMode" onchange="loadDbUnits()">
+    <option value="mdcat" ${defMode==='mdcat'?'selected':''}>1) MDCAT Syllabus (Unit-wise)</option>
+    <option value="full" ${defMode==='full'?'selected':''}>2) Full Chapter</option></select></div>
+  <div><label>Subject</label><select id="dSubj" onchange="loadDbUnits()"><option value="">Select Subject</option>${allowedSubjects().map(s=>`<option>${s}</option>`).join('')}</select></div>
+  <div><label id="dUnitLabel">Unit</label><select id="dChap" multiple size="8" onchange="loadDbTopics()"></select></div>
+  <div><label>Topic</label><select id="dTopic" multiple size="8" onchange="loadDbSubtopics()"></select></div>
+  <div><label>Subtopic</label><select id="dSubtopic" multiple size="8"></select></div>
+  </div><div class="row">
   <input id="dQ" placeholder="Search question"><select id="dLimit"><option>50</option><option>100</option><option selected>200</option><option>500</option></select></div>
+  <p class="muted" id="dNote"></p>
   <button class="btn" onclick="dbSearch('${testId}','${esc(category)}')">Search</button><div id="dList"></div></div>`;
-  $('#work').scrollIntoView(); dbSearch(testId,category);
+  $('#work').scrollIntoView();
+};
+window.loadDbUnits=async()=>{
+  const subj=$('#dSubj').value, mode=$('#dMode').value, sel=$('#dChap');
+  $('#dTopic').innerHTML=''; $('#dSubtopic').innerHTML=''; $('#dNote').textContent='';
+  if(!subj){sel.innerHTML='';return;}
+  if(!window._trees[subj]){const d=await api('/practice/meta?subject='+encodeURIComponent(subj));window._trees[subj]=d.tree[subj]||{};}
+  if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
+    $('#dUnitLabel').textContent='MDCAT Unit (sara syllabus)';
+    sel.innerHTML=MDCAT_SYLLABUS[subj].map((u,i)=>{
+      const n=u.groups.reduce((a,g)=>a+groupSubtopics(subj,g).reduce((x,y)=>x+y.n,0),0);
+      return `<option value="${i}">Unit ${String(i+1).padStart(2,'0')}: ${esc(u.name)} (${n} MCQs)</option>`;}).join('');
+    $('#dNote').textContent=subj==='Logical Reasoning'?'Logical Reasoning topic-wise hai. Course of Action / Cause and Effect ke alag bank topics abhi nahi, un mein related practice topics show hain.':'Unit select karein, aage uske Topics aur Subtopics show honge. Kuch select na karein to pure subject ke MCQs ayenge.';
+  }else{
+    $('#dUnitLabel').textContent='Full Chapter (Chapter 01 se tarteeb mein)';
+    sel.innerHTML=sortChapters(Object.keys(window._trees[subj])).map(c=>{
+      const n=Object.values(window._trees[subj][c]).reduce((a,b)=>a+b,0);
+      return `<option value="${esc(c)}">${esc(chapLabel(c))} (${n} MCQs)</option>`;}).join('');
+    $('#dNote').textContent=mode==='mdcat'?'Is subject ka MDCAT unit syllabus nahi hai (Maths/Computer ECAT ke hain), is liye Full Chapter show hai.':'Chapter select karein, aage Topics aur Subtopics show honge. Subtopic select na karein to pura chapter ayega.';
+  }
+  loadDbTopics();
+};
+window._dbGroups=()=>{
+  const subj=$('#dSubj').value, mode=$('#dMode').value;
+  if(mode==='mdcat'&&MDCAT_SYLLABUS[subj]){
+    const units=[...$('#dChap').selectedOptions].map(o=>parseInt(o.value));
+    const list=units.length?units:MDCAT_SYLLABUS[subj].map((u,i)=>i);
+    const out=[];
+    list.forEach(i=>MDCAT_SYLLABUS[subj][i].groups.forEach((g,j)=>out.push({key:i+'|'+j,unit:i,label:'Unit '+String(i+1).padStart(2,'0')+' · '+g[0],group:g})));
+    return out;
+  }
+  const chs=[...$('#dChap').selectedOptions].map(o=>o.value);
+  const list=chs.length?chs:sortChapters(Object.keys(window._trees[subj]||{}));
+  return list.map(ch=>({key:'ch|'+ch,unit:ch,label:chapLabel(ch),chapter:ch}));
+};
+window.loadDbTopics=()=>{
+  const subj=$('#dSubj').value; if(!subj)return;
+  const groups=window._dbGroups();
+  $('#dTopic').innerHTML=groups.map(g=>{
+    let n=0;
+    if(g.group)n=groupSubtopics(subj,g.group).reduce((a,x)=>a+x.n,0);
+    else n=Object.values(window._trees[subj][g.chapter]||{}).reduce((a,b)=>a+b,0);
+    return `<option value="${esc(g.key)}">${esc(g.label)} (${n} MCQs)</option>`;}).join('');
+  loadDbSubtopics();
+};
+window._dbSelectedGroups=()=>{
+  const all=window._dbGroups(), picked=[...$('#dTopic').selectedOptions].map(o=>o.value);
+  return picked.length?all.filter(g=>picked.includes(g.key)):all;
+};
+window.loadDbSubtopics=()=>{
+  const subj=$('#dSubj').value; if(!subj)return;
+  const seen=new Map();
+  for(const g of window._dbSelectedGroups()){
+    const subs=g.group?groupSubtopics(subj,g.group)
+      :sortTopics(Object.keys(window._trees[subj][g.chapter]||{})).map(tp=>({chapter:g.chapter,topic:tp,n:window._trees[subj][g.chapter][tp]}));
+    subs.forEach(x=>seen.set(x.chapter+'\0'+x.topic,x));
+  }
+  $('#dSubtopic').innerHTML=[...seen.values()].map(x=>
+    `<option value="${esc(JSON.stringify([x.chapter,x.topic]))}">${esc(x.topic)} — ${esc(chapLabel(x.chapter))} (${x.n})</option>`).join('');
+};
+window._dbPairs=()=>{
+  const subj=$('#dSubj').value; if(!subj)return [];
+  const picked=[...$('#dSubtopic').selectedOptions].map(o=>JSON.parse(o.value));
+  if(picked.length)return picked;
+  const unitPicked=$('#dChap').selectedOptions.length||$('#dTopic').selectedOptions.length;
+  if(!unitPicked)return [];
+  const seen=new Map();
+  for(const g of window._dbSelectedGroups()){
+    const subs=g.group?groupSubtopics(subj,g.group)
+      :sortTopics(Object.keys(window._trees[subj][g.chapter]||{})).map(tp=>({chapter:g.chapter,topic:tp}));
+    subs.forEach(x=>seen.set(x.chapter+'\0'+x.topic,[x.chapter,x.topic]));
+  }
+  return [...seen.values()];
 };
 window.dbSearch=async(testId,category)=>{
-  const d=await api(`/mcqs/search?category=${encodeURIComponent(category)}&subject=${encodeURIComponent($('#dSubj').value)}&chapter=${encodeURIComponent([...$('#dChap').selectedOptions].map(o=>o.value).join('||'))}&topic=${encodeURIComponent([...$('#dTopic').selectedOptions].map(o=>o.value).join('||'))}&q=${encodeURIComponent($('#dQ').value)}&limit=${$('#dLimit').value}`);
+  const pairs=window._dbPairs();
+  const d=await api(`/mcqs/search?category=${encodeURIComponent(category)}&subject=${encodeURIComponent($('#dSubj').value)}&pairs=${encodeURIComponent(JSON.stringify(pairs))}&q=${encodeURIComponent($('#dQ').value)}&limit=${$('#dLimit').value}`);
   $('#dList').innerHTML=`<p class="muted">${d.total} MCQs found (showing ${d.mcqs.length}). Tick and copy. <button class="btn alt" onclick="document.querySelectorAll('.dbpick').forEach(x=>x.checked=true)">Select all shown</button></p>
   ${d.mcqs.map(m=>`<label style="display:block;font-weight:400"><input type="checkbox" class="dbpick" value="${m.id}" style="width:auto">
-   <b>${esc(m.subject)}</b> · ${esc(m.chapter)} · ${esc(m.topic)}<br>${esc(m.question)}</label>`).join('')}
+   <b>${esc(m.subject)}</b> · ${esc(chapLabel(m.chapter))} · ${esc(m.topic)}<br>${esc(m.question)}</label>`).join('')}
   <button class="btn" onclick="dbCopy('${testId}')">Copy ticked MCQs into test</button><div id="m4"></div>`;
 };
 window.dbCopy=async testId=>{
@@ -349,8 +528,7 @@ window.practiceTree=async()=>{
   const sel=[...document.querySelectorAll('.pSubj:checked')].map(x=>x.value);
   for(const s of sel){ if(!window._meta.tree[s]){ const d=await api('/practice/meta?subject='+encodeURIComponent(s)); Object.assign(window._meta.tree,d.tree); } }
   $('#pTree').innerHTML=sel.map(s=>`<details open><summary>${esc(s)}</summary>
-    ${Object.entries(window._meta.tree[s]).map(([ch,topics])=>`<details><summary><label style="font-weight:700"><input type="checkbox" class="pChap" value="${esc(ch)}" style="width:auto"> ${esc(ch)}</label></summary>
-      <div class="checks">${Object.entries(topics).map(([tp,n])=>`<label><input type="checkbox" class="pTopic" value="${esc(tp)}"> ${esc(tp)} (${n})</label>`).join('')}</div></details>`).join('')}
+    ${sortChapters(Object.keys(window._meta.tree[s])).map(ch=>{const topics=window._meta.tree[s][ch];return `<details><summary><label style="font-weight:700"><input type="checkbox" class="pChap" value="${esc(ch)}" style="width:auto"> ${esc(chapLabel(ch))}</label></summary><div class="checks">${sortTopics(Object.keys(topics)).map(tp=>`<label><input type="checkbox" class="pTopic" value="${esc(tp)}"> ${esc(tp)} (${topics[tp]})</label>`).join('')}</div></details>`;}).join('')}
   </details>`).join('');
 };
 window.startPractice=async()=>{

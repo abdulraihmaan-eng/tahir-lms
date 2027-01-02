@@ -261,7 +261,7 @@ module.exports = async (req, res) => {
         if (body.parentMobile !== undefined) st.parentMobile = body.parentMobile;
         if (body.parentEmail !== undefined) st.parentEmail = body.parentEmail;
         if (body.practiceOverride !== undefined) st.practiceOverride = !!body.practiceOverride;
-        if (body.category) st.category = normCategory(body.category); if (typeof body.name === 'string') st.name = body.name.trim(); if (typeof body.fatherName === 'string') st.fatherName = body.fatherName.trim(); if (typeof body.class === 'string') st.class = body.class.trim(); if (typeof body.section === 'string') st.section = body.section.trim(); if (typeof body.group === 'string') st.group = body.group.trim();
+        if (body.category) st.category = normCategory(body.category);
       }
       await store.put('students', st);
       return send(res, 200, { student: stripStudent(st, user.role) });
@@ -320,9 +320,15 @@ module.exports = async (req, res) => {
       if (!need(['principal', 'teacher'])) return;
       const q = (url.searchParams.get('q') || '').toLowerCase();
       const subject = url.searchParams.get('subject') || '', chapter = url.searchParams.get('chapter') || '', topic = url.searchParams.get('topic') || '', category = normCategory(url.searchParams.get('category') || '');
+      let pairs = [];
+      try { pairs = JSON.parse(url.searchParams.get('pairs') || '[]'); } catch { pairs = []; }
+      const pairSet = new Set((Array.isArray(pairs) ? pairs : []).map(p => Array.isArray(p) ? p[0] + '\0' + p[1] : ''));
       let rows = (await store.all('mcqs')).filter(m => !m.testId);
       rows = rows.filter(m => (!subject || m.subject === subject) && (!chapter || chapter.split('||').includes(m.chapter)) && (!topic || topic.split('||').includes(m.topic)) &&
+        (!pairSet.size || pairSet.has(m.chapter + '\0' + m.topic)) &&
         (!category || (m.categories || []).includes(category)) && (!q || (m.question + m.topic).toLowerCase().includes(q)));
+      const chapNum = c => { const m = String(c).match(/(First|Second) Year (?:Chapter|Unit) (\d+)|^Chapter (\d+)/); return m ? [(m[1] === 'Second' ? 1 : 0), parseInt(m[2] || m[3])] : [2, 999]; };
+      rows.sort((x, y) => { const kx = chapNum(x.chapter), ky = chapNum(y.chapter); return String(x.subject).localeCompare(String(y.subject)) || kx[0] - ky[0] || kx[1] - ky[1] || String(x.topic).localeCompare(String(y.topic), undefined, { numeric: true }) || String(x.question).localeCompare(String(y.question)); });
       if (user.role === 'teacher') rows = rows.filter(m => (m.categories || []).some(c => teacherCan(user, m.subject, c)));
       const page = Math.max(1, parseInt(url.searchParams.get('page')) || 1);
       const limit = Math.min(500, Math.max(10, parseInt(url.searchParams.get('limit')) || 200));
@@ -407,8 +413,7 @@ module.exports = async (req, res) => {
       tests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       return send(res, 200, { tests });
     }
-    if (path === '/tests/closes-at' && method === 'POST') { if (!need(['principal'])) return; const closesAt = body.closesAt || null; let updated = 0; for (const t of await store.all('tests')) { if (body.round && t.round !== body.round) continue; await store.put('tests', { ...t, closesAt, status: 'open' }); updated++; } return send(res, 200, { ok: true, updated, closesAt }); }
-  if (path === '/tests/mcqs') {
+    if (path === '/tests/mcqs') {
       if (!need(['principal', 'teacher'])) return;
       const test = await store.get('tests', url.searchParams.get('testId'));
       if (!test) return err(res, 404, 'Test not found');
@@ -619,7 +624,7 @@ module.exports = async (req, res) => {
       await store.put('challans', c);
       return send(res, 200, { challan: c });
     }
-    if (path === '/fees/due-date' && method === 'POST') {       if (!need(['principal', 'accounts'])) return;       if (!body.dueDate) return err(res, 400, 'dueDate required');       let updated = 0;       for (const c of await store.all('challans')) {         if (c.void || !(c.balance > 0)) continue;         c.dueDate = body.dueDate;         await store.put('challans', c);         updated++;       }       return send(res, 200, { updated, dueDate: body.dueDate });     }     if (path === '/fees') {
+    if (path === '/fees') {
       if (!need()) return;
       let rows = await store.all('challans');
       if (user.role === 'student') rows = rows.filter(c => c.studentId === user.studentId);
@@ -671,12 +676,12 @@ module.exports = async (req, res) => {
     }
     if (path === '/dashboard') {
       if (!need(['principal', 'teacher', 'accounts', 'student'])) return;
-      const [students, attempts, challans, attendance, tests, mcqs, staff, users] = await Promise.all([
-        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords'), store.all('users')]);
+      const [students, attempts, challans, attendance, tests, mcqs, staff] = await Promise.all([
+        store.all('students'), store.all('attempts'), store.all('challans'), store.all('attendance'), store.all('tests'), store.all('mcqs'), store.all('staffRecords')]);
       const today = now().slice(0, 10), month = now().slice(0, 7);
       const paidToday = challans.filter(c => (c.paidAt || '').startsWith(today)).reduce((s, c) => s + c.paid, 0);
       const out = {
-        activeStudents: students.filter(s => !s.withdrawn).length, signedInStudents: users.filter(u => u.role === 'student' && !u.mustChange).length, notSignedInStudents: users.filter(u => u.role === 'student' && u.mustChange).length,
+        activeStudents: students.filter(s => !s.withdrawn).length,
         withdrawn: students.filter(s => s.withdrawn).length,
         staff: staff.filter(s => s.active).length,
         tests: tests.length, practiceMcqs: mcqs.filter(m => !m.testId).length,
@@ -685,8 +690,7 @@ module.exports = async (req, res) => {
         feeReceivedToday: paidToday,
         feeGenerated: challans.filter(c => !c.void).reduce((s, c) => s + c.amount, 0),
         feePending: challans.filter(c => !c.void).reduce((s, c) => s + c.balance, 0),
-        feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0),
-    signedInList: users.filter(u=>u.role==='student'&&!u.mustChange).map(u=>({roll:u.username,name:u.name}))
+        feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0)
       };
       if (user.role === 'student') {
         const st = await store.get('students', user.studentId);
