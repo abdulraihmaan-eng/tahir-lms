@@ -2,7 +2,9 @@
 const $=s=>document.querySelector(s), app=$('#app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const qesc=s=>esc(s).replace(/__([^_]+)__/g,'<u>$1</u>').replace(/\[u\]([^[]+)\[\/u\]/gi,'<u>$1</u>');
-let ME=null, TAB='home';
+let ME=null, TAB='home', SETTINGS={};
+const displayMobile=m=>{let d=String(m||'').replace(/[^0-9]/g,'');if(d.startsWith('0092'))d=d.slice(2);else if(d.startsWith('0'))d='92'+d.slice(1);else if(d.length===10&&d.startsWith('3'))d='92'+d;return /^923\d{9}$/.test(d)?'0'+d.slice(2):(m||'');};
+const officialWhatsAppLine=()=>SETTINGS.whatsappSenderNumber?('Official WhatsApp: '+displayMobile(SETTINGS.whatsappSenderNumber)+(SETTINGS.whatsappSenderName?' ('+SETTINGS.whatsappSenderName+')':'')):'';
 const CATS=['MDCAT / NUMS','ECAT — Chemistry (Pre-Engineering)','ECAT — Computer Science (ICS)'];
 const allowedSubjects=()=>ME&&ME.role==='teacher'?[...new Set((ME.assignments||[]).map(a=>a.subject))]:SUBJS;
 const allowedCats=()=>ME&&ME.role==='teacher'?[...new Set((ME.assignments||[]).map(a=>a.category))]:CATS;
@@ -25,6 +27,7 @@ if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catc
 
 async function boot(){
   try{ ME=(await api('/me')).user; }catch{ ME=null; }
+  SETTINGS={}; if(ME&&ME.role==='principal'){try{SETTINGS=(await api('/settings')).settings||{};}catch{}}
   $('#who').innerHTML=ME?`${esc(ME.name)} (${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))}) <button class="btn alt" id="notifBtn" onclick="enableNotifications()">🔔 Enable Notifications</button> <button class="btn alt" onclick="logout()">Logout</button>`:''; if(ME)startNotificationPolling();
   if(!ME) return loginView();
   if(ME.mustChange) return changePwView(true);
@@ -54,7 +57,7 @@ window.doChangePw=async()=>{try{await post('/change-password',{current:$('#cp').
 
 const TABS={
  principal:[['home','🏠','Overview'],['students','🎓','Students'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff & Salary'],['messages','💬','Message Zone'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
- teacher:[['home','🏠','Overview'],['mcqs','📝','MCQs / Tests'],['results','📊','Results'],['attendance','✅','Attendance'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
+ teacher:[['home','🏠','Overview'],['mcqs','📝','MCQs / Tests'],['results','📊','Paper Results'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
  accounts:[['home','🏠','Overview'],['students','🎓','Students'],['attendance','✅','Attendance'],['fees','💰','Fees'],['staff','👥','Staff'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']],
  student:[['home','🏠','Home'],['scheduled','⏱️','Scheduled Test'],['practice','📚','Practice Test'],['results','📊','Results'],['attendance','✅','Attendance'],['fees','💰','Fee'],['past','📄','Past Papers / Downloads'],['notices','📢','Notices']]
 };
@@ -109,23 +112,36 @@ VIEWS.home=async v=>{
       ['Practice MCQs',d.practiceMcqs,"goCard('mcqs',{anchor:'practiceBankCard'})",'Open Practice Bank'],
       ['Attempts',d.attempts,"goCard('results',{anchor:'resultsCard'})",'View attempted students and Results'],
       ['Withdrawals',d.withdrawn,"goCard('students',{studentFilter:'withdrawn',anchor:'studentsCard'})",'Open Withdrawn Students']];
+    const roleCards=ME.role==='teacher'?['Tests','Practice MCQs','Attempts']:ME.role==='accounts'?['Active Students','Fee Received Today','Fee This Month','Generated Fee Total','Pending Fee','Attendance Today','Teachers / Staff','Withdrawals']:null;
+    const visibleCards=roleCards?cards.filter(c=>roleCards.includes(c[0])):cards;
     const myTabs=(TABS[ME.role]||[]).map(t=>t[0]);
     const cardTab={'Active Students':'students','Fee Received Today':'fees','Fee This Month':'fees','Generated Fee Total':'fees','Pending Fee':'fees','Attendance Today':'attendance','Teachers / Staff':'staff','Tests':'mcqs','Practice MCQs':'mcqs','Attempts':'results','Withdrawals':'students'};
-    h+=`<div class="card"><h2>${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))} Dashboard</h2><p class="muted">Tap any card to open its field.</p><div class="grid">${cards.map(c=>{
+    h+=`<div class="card"><h2>${esc(ME.role.charAt(0).toUpperCase()+ME.role.slice(1))} Dashboard</h2>${ME.role==='teacher'?'<p class="muted">Teacher access is limited to papers: MCQs / Tests and Paper Results for your assigned subject and category. Student records, parent contacts, fees, attendance and SMS / WhatsApp sending are not available at the teacher end.</p>':ME.role==='accounts'?'<p class="muted">Accounts access is limited to fees, attendance and basic student lists for challans. Parent contacts, results, Message Zone and SMS / WhatsApp sending are Principal only.</p>':'<p class="muted">Tap any card to open its field.</p>'}<div class="grid">${visibleCards.map(c=>{
       const tab=cardTab[c[0]]; const openable=!tab||myTabs.includes(tab);
       return openable?`<button type="button" class="stat stat-link" title="${c[3]}" aria-label="${c[3]}" onclick="${c[2]}"><span>${c[0]}</span><b>${c[1]}</b><small>Tap to open ›</small></button>`:`<div class="stat"><span>${c[0]}</span><b>${c[1]}</b></div>`;
     }).join('')}</div></div>`;
-  if(d.signedInList)h+='<div class="card" id="signedInCard"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
+  if(ME.role==='principal'&&d.signedInList)h+='<div class="card" id="signedInCard"><h3>Signed In Students</h3>'+(d.signedInList.length?'<ul>'+d.signedInList.map(s=>'<li>'+esc(s.roll)+' - '+esc(s.name)+'</li>').join('')+'</ul>':'<p class="muted">None</p>')+'</div>';
     if(ME.role==='principal')h+=`<div class="card"><h3>Setup checklist</h3><ol>
       <li>Students tab → Bulk Import Students (101 students file)</li>
       <li>MCQs tab → Bulk Import Practice Bank files</li>
       <li>Staff tab → create Teacher / Accounts logins</li>
       <li>Fees tab → create challans (manual amount + due date)</li></ol>
-      <label>Practice fee-lock grace days after due date</label><input id="grace" type="number" value="3" style="max-width:120px">
-      <button class="btn alt" onclick="saveGrace()">Save grace days</button><div id="m"></div></div>`;
+      <label>Practice fee-lock grace days after due date</label><input id="grace" type="number" value="${SETTINGS.graceDays??3}" style="max-width:120px">
+      <button class="btn alt" onclick="saveGrace()">Save grace days</button><div id="m"></div></div>
+    <div class="card" id="whatsappSenderCard"><h3>WhatsApp Sender Number</h3>
+      <p><b>Current official WhatsApp number:</b> ${SETTINGS.whatsappSenderNumber?esc(displayMobile(SETTINGS.whatsappSenderNumber))+(SETTINGS.whatsappSenderName?' — '+esc(SETTINGS.whatsappSenderName):''):'Not set'}</p>
+      <p class="muted"><b>Important:</b> WhatsApp messages from this LMS open in the WhatsApp app on the sending phone. The message is sent from the number that is logged in to WhatsApp / WhatsApp Business on that phone. Saving a number here records and displays the official institute number in the LMS and in welcome messages; it does not change the actual sender by itself.</p>
+      <p class="muted"><b>To change the sender number:</b> 1) Save the official number below. 2) Open WhatsApp or WhatsApp Business on the sending phone and log in / register with the same number, or add it as a second account / linked device. 3) Then tap a WhatsApp button in the LMS and press Send in WhatsApp. The recipient will see the logged-in number. For automatic backend sending without a phone, a WhatsApp Business Platform / API account is required.</p>
+      <label>WhatsApp app on this phone</label><select id="waAppChoice" onchange="saveWhatsAppAppChoice(this.value)" style="max-width:420px">
+        <option value="ask">Ask every time — Personal or Business / Second WhatsApp</option>
+        <option value="personal">Always Personal WhatsApp</option>
+        <option value="business">Always WhatsApp Business / Second WhatsApp</option></select>
+      <p class="muted">When a WhatsApp button is tapped, the LMS will ask which WhatsApp to open. <b>Personal</b> opens the normal WhatsApp app; <b>Business / Second</b> opens the WhatsApp Business app on Android. If your second number is a second account inside the same WhatsApp app, switch to that account inside WhatsApp first — a web link cannot select an account inside the app. Teachers and Accounts have no SMS / WhatsApp sending option; only the Principal can send, from the number logged in on the Principal phone.</p>
+      <div class="row"><input id="waSenderName" placeholder="Sender name e.g. TAHIR Group of Schools" value="${esc(SETTINGS.whatsappSenderName||'')}"><input id="waSenderNumber" type="tel" placeholder="Official WhatsApp number e.g. 03035600224" value="${esc(displayMobile(SETTINGS.whatsappSenderNumber||''))}"></div>
+      <button class="btn" onclick="saveWhatsAppSender()">Save WhatsApp Sender</button> <button class="btn alt" onclick="clearWhatsAppSender()">Clear</button><div id="waMsg"></div></div>`;
   }
   h+=`<div class="card" id="noticesCard"><h3>Notices</h3>${n.notices.map(x=>`<p><b>${esc(x.title)}</b> — ${esc(x.text)}</p>`).join('')||'<p class="muted">No notices</p>'}</div>`;
-  v.innerHTML=h;
+  v.innerHTML=h; const waSel=document.getElementById('waAppChoice'); if(waSel)waSel.value=waAppPref();
 };
 window.uploadProfilePhoto=async()=>{
   const f=$('#profilePhoto').files[0]; if(!f)return msg($('#pm'),'Choose a picture first');
@@ -136,7 +152,9 @@ window.uploadProfilePhoto=async()=>{
 };
 window.removeProfilePhoto=async()=>{await post('/photo',{photo:null});ME.photo=null;shell();};
 window.saveParentEmail=async()=>{try{await post('/parent-email',{email:$('#pe1').value,confirm:$('#pe2').value});msg($('#m'),'Saved. Thank you.',true);}catch(e){msg($('#m'),e.message);}};
-window.saveGrace=async()=>{try{await post('/settings',{graceDays:$('#grace').value});msg($('#m'),'Saved',true);}catch(e){msg($('#m'),e.message);}};
+window.saveGrace=async()=>{try{SETTINGS=(await post('/settings',{graceDays:$('#grace').value})).settings||SETTINGS;msg($('#m'),'Saved',true);}catch(e){msg($('#m'),e.message);}};
+window.saveWhatsAppSender=async()=>{try{SETTINGS=(await post('/settings',{whatsappSenderName:$('#waSenderName').value,whatsappSenderNumber:$('#waSenderNumber').value})).settings||SETTINGS;msg($('#waMsg'),'Saved. Now make sure WhatsApp on the sending phone is logged in with this same number.',true);setTimeout(shell,1200);}catch(e){msg($('#waMsg'),e.message);}};
+window.clearWhatsAppSender=async()=>{if(!confirm('Clear the official WhatsApp sender number from LMS settings?'))return;try{SETTINGS=(await post('/settings',{whatsappSenderName:'',whatsappSenderNumber:''})).settings||{};shell();}catch(e){msg($('#waMsg'),e.message);}};
 VIEWS.past=v=>{v.innerHTML=`<div class="card"><h2>MDCAT Syllabus — download</h2><p class="muted">For teachers and students. Original PMDC syllabus and TAHIR institute mapping with new books.</p>
 <table><tr><td><b>PMDC MDCAT Syllabus 2026 (Original)</b></td><td><a href="/downloads/PMDC-MDCAT-Syllabus-2026.pdf" download>Download PDF</a></td></tr>
 <tr><td><b>TAHIR MDCAT Syllabus — New Books Mapping (Institute)</b></td><td><a href="/downloads/TAHIR-MDCAT-Syllabus-New-Books-Mapping.pdf" download>Download PDF</a></td></tr></table></div>
@@ -168,7 +186,7 @@ const studentWelcomeMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
 '3. Practice: you can practise again and again (up to 3 attempts for one practice set) — subject, chapter, topic and subtopic wise. After each attempt, review the correct answers, hints and explanations.',
 '4. Fee: please pay your fee before the due date. If the fee is not paid, Practice will close after the grace days (3 days after the due date). Scheduled Tests, Results and Attendance will remain open. Practice will open again after fee payment.',
 '5. Check Notices, Attendance, Results and Past Papers / Downloads regularly on the LMS.','',
-'Best wishes for your entry test preparation.','',
+'Best wishes for your entry test preparation.','',officialWhatsAppLine(),
 'TAHIR Group of Schools, Colleges & Academies'].filter(x=>x!==null&&x!==undefined).join('\n').replace(/\n{3,}/g,'\n\n');
 function studentSendPanel(o){
   window._lastStudentMsg=o;
@@ -223,6 +241,7 @@ window.filterStudents=()=>{
   const bl=document.getElementById('sfAll'); if(bl)bl.textContent='All Students ('+all.length+')';
 };
 VIEWS.students=async v=>{
+  if(ME.role==='teacher'){v.innerHTML='<div class="card"><h2>Students</h2><p>Student data is not available at the teacher end. Teacher access is limited to papers: MCQs / Tests and Paper Results.</p></div>';return;}
   const d=await api('/students'); window._students=d.students;
   window._studentFilter=window._studentFilter||'active';
   const cf=window._studentClassFilters||(window._studentClassFilters={category:'',year:'',cls:'',section:''});
@@ -232,7 +251,7 @@ VIEWS.students=async v=>{
   const catValues=[...CATS,...distinct('category').filter(c=>!CATS.includes(c))];
   const sections=distinct('section');
   v.innerHTML=`<div class="card" id="studentsCard"><h2>Students (${d.students.length})</h2>
-  <div class="row"><input id="studentSearch" type="search" placeholder="Search student by name, roll number, class, category or mobile" oninput="filterStudents()" style="flex:1;min-width:240px"></div>
+  <div class="row"><input id="studentSearch" type="search" placeholder="${ME.role==='principal'?'Search student by name, roll number, class, category or mobile':'Search student by name, roll number, class or category'}" oninput="filterStudents()" style="flex:1;min-width:240px"></div>
   <div class="row" style="margin-top:8px;align-items:end">
     <label style="flex:1;min-width:170px">Category<select id="sfCategory" onchange="filterStudents()" style="width:100%">${opts('All Categories',catValues,cf.category,val=>countOf(s=>s.category===val))}</select></label>
     <label style="flex:1;min-width:150px">Year<select id="sfYear" onchange="filterStudents()" style="width:100%">${opts('All Years',['First Year','Second Year'],cf.year,val=>countOf(s=>studentYear(s)===val))}</select></label>
@@ -317,8 +336,43 @@ function download(name,text,type){const a=document.createElement('a');a.href=URL
 
 /* ---------- staff login Send SMS / WhatsApp ---------- */
 const lmsLink=()=>/localhost|127\.0\.0\.1/.test(location.hostname)?'https://tahir-lms.onrender.com':location.origin;
-const openWhatsApp=(mobile,text)=>{const num=normMobile(mobile);location.href=num?`https://wa.me/${num}?text=${encodeURIComponent(text)}`:`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;};
-const openSMS=(mobile,text)=>{const num=normMobile(mobile);location.href=(num?`sms:+${num}`:'sms:')+`?&body=${encodeURIComponent(text)}`;};
+const canSendMessages=()=>ME&&ME.role==='principal';
+const waAppPref=()=>{try{const v=localStorage.getItem('tahir-lms-whatsapp-app');return ['ask','personal','business'].includes(v)?v:'ask';}catch{return 'ask';}};
+window.saveWhatsAppAppChoice=v=>{try{localStorage.setItem('tahir-lms-whatsapp-app',['personal','business'].includes(v)?v:'ask');}catch{}};
+const launchWhatsApp=(app,mobile,text)=>{
+  const num=normMobile(mobile);
+  const fallback=num?`https://wa.me/${num}?text=${encodeURIComponent(text)}`:`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+  if(/Android/i.test(navigator.userAgent)){
+    const pkg=app==='business'?'com.whatsapp.w4b':'com.whatsapp';
+    const q=(num?'phone='+num+'&':'')+'text='+encodeURIComponent(text);
+    location.href='intent://send?'+q+'#Intent;scheme=whatsapp;package='+pkg+';S.browser_fallback_url='+encodeURIComponent(fallback)+';end';
+  }else location.href=fallback;
+};
+const openWhatsApp=(mobile,text)=>{
+  if(!canSendMessages()){alert('WhatsApp and SMS sending is available to the Principal only.');return;}
+  const pref=waAppPref();
+  if(pref!=='ask'){launchWhatsApp(pref,mobile,text);return;}
+  document.getElementById('waChooser')?.remove();
+  const box=document.createElement('div');box.id='waChooser';
+  box.setAttribute('style','position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px');
+  box.innerHTML=`<div style="background:#fff;color:#123;max-width:420px;width:100%;border-radius:14px;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.35)">
+    <h3 style="margin:0 0 8px">Which WhatsApp?</h3>
+    <p class="muted">Choose the WhatsApp app on this phone. The message will be sent from the number logged in to that app.</p>
+    <div style="display:grid;gap:10px;margin-top:14px">
+      <button class="btn" id="waPersonal">Personal WhatsApp</button>
+      <button class="btn" id="waBusiness">WhatsApp Business / Second WhatsApp</button>
+      <button class="btn alt" id="waCancel">Cancel</button>
+    </div>
+    <label style="display:block;margin-top:14px"><input type="checkbox" id="waRemember"> Remember my choice on this phone</label>
+    <p class="muted">If the second number is a second account inside the same WhatsApp app, switch account inside WhatsApp first.</p></div>`;
+  document.body.appendChild(box);
+  const choose=app=>{if(box.querySelector('#waRemember').checked)window.saveWhatsAppAppChoice(app);box.remove();launchWhatsApp(app,mobile,text);};
+  box.querySelector('#waPersonal').onclick=()=>choose('personal');
+  box.querySelector('#waBusiness').onclick=()=>choose('business');
+  box.querySelector('#waCancel').onclick=()=>box.remove();
+  box.onclick=e=>{if(e.target===box)box.remove();};
+};
+const openSMS=(mobile,text)=>{if(!canSendMessages()){alert('WhatsApp and SMS sending is available to the Principal only.');return;}const num=normMobile(mobile);location.href=(num?`sms:+${num}`:'sms:')+`?&body=${encodeURIComponent(text)}`;};
 const directSendButtons=(kind)=>`<button class="btn" onclick="${kind}('whatsapp')">WhatsApp</button> <button class="btn alt" onclick="${kind}('sms')">SMS</button>`;
 const normMobile=m=>{let d=String(m||'').replace(/[^0-9]/g,'');if(d.startsWith('0092'))d=d.slice(2);else if(d.startsWith('0'))d='92'+d.slice(1);else if(d.length===10&&d.startsWith('3'))d='92'+d;return d;};
 const staffLoginMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
@@ -328,7 +382,7 @@ const staffLoginMessage=o=>['Assalam-o-Alaikum '+(o.name||'')+',','',
 'Your Password: '+(o.password||''),
 (o.subject?'Subject: '+o.subject:''),
 ((o.categories&&o.categories.length)?'Category: '+o.categories.join(', '):''),'',
-'Please login and change your password on first login. Keep your ID and password private.','',
+'Please login and change your password on first login. Keep your ID and password private.','',officialWhatsAppLine(),
 'TAHIR Group of Schools, Colleges & Academies'].filter(x=>x!==null&&x!==undefined).join('\n').replace(/\n{3,}/g,'\n\n');
 function staffSendPanel(o){
   window._lastStaffMsg=o;
@@ -420,6 +474,7 @@ window.updateFeeDueDate=async()=>{try{const r=await post('/fees/update-due-date'
 window.receiveFee=async(id,bal)=>{const amt=prompt('Receive amount (balance Rs '+bal+')',bal);if(amt){await post('/fees/receive',{challanId:id,amount:Number(amt)});shell();}};
 
 VIEWS.attendance=async v=>{
+  if(ME.role==='teacher'){v.innerHTML='<div class="card"><h2>Attendance</h2><p>Student attendance and student records are not available at the teacher end. Teacher access is limited to papers.</p></div>';return;}
   if(ME.role==='student'){
     const d=await api('/attendance');
     v.innerHTML=`<div class="card"><h2>My Attendance</h2><table><tr><th>Date</th><th>Subject</th><th>Status</th></tr>
@@ -446,15 +501,19 @@ window.saveAttendance=async()=>{
 };
 
 VIEWS.messages=async v=>{
+  if(ME.role!=='principal'){v.innerHTML='<div class="card"><h2>Message Zone</h2><p>Message Zone and SMS / WhatsApp sending are available to the Principal only.</p></div>';return;}
   const d=await api('/messages');
   v.innerHTML=`<div class="card"><h2>Message Zone (Principal only)</h2>
   <p class="muted">Preview, then send yourself on WhatsApp/Gmail. Nothing is auto-sent.</p>
+  <p><b>Official WhatsApp sender number:</b> ${SETTINGS.whatsappSenderNumber?esc(displayMobile(SETTINGS.whatsappSenderNumber))+(SETTINGS.whatsappSenderName?' — '+esc(SETTINGS.whatsappSenderName):''):'Not set'} <button class="btn alt" onclick="goCard('home',{anchor:'whatsappSenderCard'})">Change in Settings</button></p>
+  <p class="muted">WhatsApp opens on this phone, so the actual sender is the number logged in to WhatsApp / WhatsApp Business on this phone. To send from the official number, log in to WhatsApp with that same number first.</p>
   ${d.messages.map(m=>`<div class="card"><b>${esc(m.name)}</b> Roll ${esc(m.rollNumber)} · ${esc(m.kind)} · ${m.sent?'<span class="ok">Sent</span>':'Pending'}
     <textarea id="msg_${m.id}">${esc(m.text)}</textarea>
-    ${m.parentMobile?`<a class="btn" style="display:inline-block;text-decoration:none" target="_blank" href="https://wa.me/${esc(m.parentMobile.replace(/[^0-9]/g,''))}?text=${encodeURIComponent(m.text)}">Send via WhatsApp</a>`:''}
+    ${m.parentMobile?`<button class="btn" onclick="sendZoneWhatsApp('${m.id}','${esc(m.parentMobile)}')">Send via WhatsApp</button>`:''}
     ${m.parentEmail?`<a class="btn alt" style="display:inline-block;text-decoration:none" href="mailto:${esc(m.parentEmail)}?subject=${encodeURIComponent('TAHIR LMS')}&body=${encodeURIComponent(m.text)}">Send via Gmail</a>`:''}
     <button class="btn alt" onclick="markSent('${m.id}')">Mark as sent</button></div>`).join('')||'<p class="muted">No messages yet. Results and Absent/Leave will appear here.</p>'}</div>`;
 };
+window.sendZoneWhatsApp=(id,mobile)=>{const t=document.getElementById('msg_'+id);openWhatsApp(mobile,t?t.value:'');};
 window.markSent=async id=>{await post('/messages/update',{id,text:$('#msg_'+id).value,sent:true});shell();};
 
 /* ---------- MCQs, scheduled, practice, results ---------- */

@@ -11,6 +11,19 @@ const SUBJECTS = ['Biology', 'Chemistry', 'Physics', 'Mathematics', 'Computer Sc
 const uid = p => p + '_' + crypto.randomBytes(9).toString('hex');
 const now = () => new Date().toISOString();
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+/* Official WhatsApp sender setting (v22). This stores/displays the institute
+   number in the LMS. It does NOT change the actual WhatsApp sender by itself:
+   wa.me links open WhatsApp on the sending phone, and the message is sent from
+   the number logged in to WhatsApp / WhatsApp Business on that phone. */
+function normWhatsAppNumber(v) {
+  let d = String(v || '').replace(/[^0-9]/g, '');
+  if (!d) return '';
+  if (d.startsWith('0092')) d = d.slice(2);
+  else if (d.startsWith('0')) d = '92' + d.slice(1);
+  else if (d.length === 10 && d.startsWith('3')) d = '92' + d;
+  return d;
+}
+const validWhatsAppNumber = d => !d || /^923\d{9}$/.test(d);
 
 function hashPw(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -221,7 +234,7 @@ module.exports = async (req, res) => {
         if (!st || st.withdrawn) return err(res, 403, 'Student account is withdrawn/disabled');
       }
       await startSession(res, found);
-      if (found.role !== 'principal') await notifyEvent({ kind:'signin', title:'TAHIR LMS — Sign In', body:(found.name||found.username)+' ('+(found.role==='student'?'Roll '+found.username:found.role)+') signed in to TAHIR LMS.', url:'/', roles:['principal','accounts'] }).catch(()=>{});
+      if (found.role !== 'principal') await notifyEvent({ kind:'signin', title:'TAHIR LMS — Sign In', body:(found.name||found.username)+' ('+(found.role==='student'?'Roll '+found.username:found.role)+') signed in to TAHIR LMS.', url:'/', roles:['principal'] }).catch(()=>{});
       return send(res, 200, { user: publicUser(found) });
     }
     if (path === '/logout' && method === 'POST') {
@@ -301,7 +314,7 @@ module.exports = async (req, res) => {
         issued: { rollNumber: roll, name: st.name, parentMobile: st.parentMobile, category: st.category, temporaryPassword: pw } });
     }
     if (path === '/students' && method === 'GET') {
-      if (!need(['principal', 'teacher', 'accounts'])) return;
+      if (!need(['principal', 'accounts'])) return; // teachers: no student data, papers only
       let students = await store.all('students');
       students.sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
       let rows = students.map(s => stripStudent(s, user.role));
@@ -309,7 +322,7 @@ module.exports = async (req, res) => {
       return send(res, 200, { students: rows });
     }
     if (path === '/students/update' && method === 'POST') {
-      if (!need(['principal', 'accounts'])) return;
+      if (!need(['principal'])) return;
       const st = await store.get('students', body.id);
       if (!st) return err(res, 404, 'Student not found');
       if (body.withdrawn !== undefined) {
@@ -531,7 +544,7 @@ module.exports = async (req, res) => {
       return send(res, 200, { ok: true, deletedTest: test.name, deletedMcqs: paperMcqs.length, deletedAttempts: attempts.length });
     }
     if (path === '/tests' && method === 'GET') {
-      if (!need()) return;
+      if (!need(['principal', 'teacher', 'student'])) return; // accounts: no papers/results
       let tests = await store.all('tests');
       const mcqs = await store.all('mcqs');
       const counts = {}; mcqs.filter(m => m.testId).forEach(m => counts[m.testId] = (counts[m.testId] || 0) + 1);
@@ -704,7 +717,7 @@ module.exports = async (req, res) => {
 
     /* ---------- attendance ---------- */
     if (path === '/attendance' && method === 'POST') {
-      if (!need(['principal', 'teacher', 'accounts'])) return;
+      if (!need(['principal', 'accounts'])) return; // teachers: papers only, no student attendance/data
       const date = body.date || now().slice(0, 10);
       const subject = body.subject || 'General';
       let saved = 0;
@@ -717,13 +730,13 @@ module.exports = async (req, res) => {
         saved++;
         if (subject === 'General' && ['Absent', 'Leave'].includes(row.status)) {
           await queueMessage(st, `Assalam-o-Alaikum, ${st.name} (Roll ${st.rollNumber}) is marked ${row.status} today (${date}). — TAHIR Group of Schools, Colleges & Academies`, 'attendance');
-          await notifyEvent({ kind:'absent', title:'TAHIR LMS — '+row.status, body:st.name+' (Roll '+st.rollNumber+') is marked '+row.status+' today ('+date+').', url:'/', roles:['principal','accounts','teacher'], studentId:st.id, category:st.category }).catch(()=>{});
+          await notifyEvent({ kind:'absent', title:'TAHIR LMS — '+row.status, body:st.name+' (Roll '+st.rollNumber+') is marked '+row.status+' today ('+date+').', url:'/', roles:['principal','student'], studentId:st.id, category:st.category }).catch(()=>{});
         }
       }
       return send(res, 200, { saved });
     }
     if (path === '/attendance' && method === 'GET') {
-      if (!need()) return;
+      if (!need(['principal', 'accounts', 'student'])) return; // teachers: papers only
       let rows = await store.all('attendance');
       if (user.role === 'student') rows = rows.filter(r => r.studentId === user.studentId);
       const date = url.searchParams.get('date');
@@ -820,10 +833,21 @@ module.exports = async (req, res) => {
       rows.sort((a, b) => b.at.localeCompare(a.at));
       return send(res, 200, { notices: rows });
     }
+    if (path === '/settings' && method !== 'POST') {
+      if (!need(['principal'])) return;
+      const s = await store.get('settings', 'main') || { id: 'main' };
+      return send(res, 200, { settings: s });
+    }
     if (path === '/settings' && method === 'POST') {
       if (!need(['principal'])) return;
       const s = await store.get('settings', 'main') || { id: 'main' };
       if (body.graceDays !== undefined) s.graceDays = Math.max(0, parseInt(body.graceDays) || 0);
+      if (body.whatsappSenderNumber !== undefined) {
+        const num = normWhatsAppNumber(body.whatsappSenderNumber);
+        if (!validWhatsAppNumber(num)) return err(res, 400, 'Enter a valid Pakistan WhatsApp number, for example 03035600224.');
+        s.whatsappSenderNumber = num;
+      }
+      if (body.whatsappSenderName !== undefined) s.whatsappSenderName = String(body.whatsappSenderName || '').trim().slice(0, 80);
       await store.put('settings', s);
       return send(res, 200, { settings: s });
     }
@@ -877,7 +901,19 @@ module.exports = async (req, res) => {
         feePending: challans.filter(c => !c.void).reduce((s, c) => s + c.balance, 0),
         feeThisMonth: challans.filter(c => c.month === month && !c.void).reduce((s, c) => s + c.paid, 0)
       };
+      if (user.role === 'teacher') {
+        const cats = new Set((user.assignments || []).map(a => normCategory(a.category)));
+        out.signedInList = []; out.signedInStudents = 0; out.notSignedInStudents = 0;
+        out.activeStudents = 0; out.withdrawn = 0; out.staff = 0; out.attendanceToday = 0;
+        out.feeReceivedToday = 0; out.feeGenerated = 0; out.feePending = 0; out.feeThisMonth = 0;
+        out.tests = tests.filter(t => cats.has(normCategory(t.category))).length;
+        out.attempts = attempts.filter(a => cats.has(normCategory(a.category))).length;
+      }
+      if (user.role === 'accounts') {
+        out.signedInList = []; out.signedInStudents = 0; out.notSignedInStudents = 0; out.attempts = 0; out.tests = 0; out.practiceMcqs = 0;
+      }
       if (user.role === 'student') {
+        out.signedInList = []; out.feeGenerated = 0; out.feePending = 0; out.feeReceivedToday = 0; out.feeThisMonth = 0;
         const st = await store.get('students', user.studentId);
         out.me = stripStudent(st, 'student');
         out.myAttempts = attempts.filter(a => a.studentId === st.id).length;
