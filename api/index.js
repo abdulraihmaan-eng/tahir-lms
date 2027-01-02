@@ -603,7 +603,16 @@ module.exports = async (req, res) => {
       u.username = want;
       const pw = tempPw(); u.pw = hashPw(pw); u.tempPw = pw; u.mustChange = true; u.disabled = false;
       await store.put('users', u); await store.delWhere('sessions', { userId: u.id });
-      return send(res, 200, { username: u.username, temporaryPassword: pw });
+      const rec = u.staffRecordId ? await store.get('staffRecords', u.staffRecordId) : null;
+      return send(res, 200, { username: u.username, temporaryPassword: pw, name: rec ? rec.name : u.name, mobile: rec ? (rec.mobile || '') : '', subject: rec ? (rec.subject || '') : '', categories: rec ? (rec.categories || []) : [] });
+    }
+    if (path === '/staff/update-mobile' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = await store.get('staffRecords', body.staffId);
+      if (!rec) return err(res, 404, 'Staff not found');
+      rec.mobile = String(body.mobile || '').trim();
+      await store.put('staffRecords', rec);
+      return send(res, 200, { ok: true, mobile: rec.mobile });
     }
     if (path === '/salary' && method === 'POST') {
       if (!need(['principal'])) return;
