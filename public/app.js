@@ -563,10 +563,11 @@ VIEWS.staff=async v=>{
     <select id="stCat" multiple size="3">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
     <input id="stSal" type="number" placeholder="Monthly salary package"></div>
     <p class="muted">Teacher: select subject + categories (Ctrl/tap for two or more, e.g. Chemistry MDCAT/NUMS + ECAT Chemistry). Enter the mobile number so the LMS link, ID and password can be sent by SMS / WhatsApp immediately after adding.</p>
-    <button class="btn" onclick="addStaff()">Add staff</button><div id="m"></div>`:''}
-  <table><tr><th>Name</th><th>Designation</th><th>Subject</th>${ME.role==='principal'?'<th>Mobile</th><th>Username</th><th>Temporary Password</th><th>Send Login</th><th>Login</th><th>Salary</th><th>Slip</th>':''}</tr>
-  ${d.staff.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.designation)}</td><td>${esc(s.subject||'')}</td>
-  ${ME.role==='principal'?`<td>${esc(s.mobile||'—')}</td><td>${esc(s.username||'No login')}</td><td>${s.temporaryPassword?esc(s.temporaryPassword):(s.passwordChanged?'Changed by user':'Reset to get new')}</td><td>${s.username&&s.temporaryPassword?`<button class="btn" onclick="sendStaffLogin('${s.id}','whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendStaffLogin('${s.id}','sms')">SMS</button>`:(s.username?'<span class="muted">Reset to send new</span>':'')}</td><td>${s.username?`<button class="btn alt" onclick="resetStaffPw('${esc(s.username)}')">Reset password</button>`:''}</td><td>Rs ${s.salaryPackage||0}</td><td><button class="btn alt" onclick="makeSlip('${s.id}')">Generate slip</button></td>`:''}</tr>`).join('')}</table></div>
+    <button class="btn" onclick="addStaff()">Add staff</button><div id="m"></div><div id="staffEdit"></div>`:''}
+  ${ME.role==='principal'?`<div class="row"><button class="btn ${(!window._staffFilter||window._staffFilter==='active')?'':'alt'}" onclick="window._staffFilter='active';shell()">Active Staff (${d.staff.filter(s=>!s.withdrawn&&s.active!==false).length})</button><button class="btn ${window._staffFilter==='withdrawn'?'':'alt'}" onclick="window._staffFilter='withdrawn';shell()">Withdrawn Staff (${d.staff.filter(s=>s.withdrawn||s.active===false).length})</button><button class="btn ${window._staffFilter==='all'?'':'alt'}" onclick="window._staffFilter='all';shell()">All Staff (${d.staff.length})</button></div><p class="muted">Withdrawn staff are not deleted. Their login is blocked and records are retained. To restore a staff member, open Withdrawn Staff and tap Reactivate Staff — the same ID and password will work again.</p>`:''}
+  <table><tr><th>Name</th><th>Designation</th><th>Subject</th><th>Status</th>${ME.role==='principal'?'<th>Mobile</th><th>Username</th><th>Temporary Password</th><th>Send Login</th><th>Login</th><th>Salary</th><th>Slip</th><th>Edit</th><th>Withdraw / Delete</th>':''}</tr>
+  ${d.staff.filter(s=>ME.role!=='principal'||!window._staffFilter||window._staffFilter==='all'||(window._staffFilter==='withdrawn'?(s.withdrawn||s.active===false):!(s.withdrawn||s.active===false))).map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.designation)}</td><td>${esc(s.subject||'')}</td><td>${(s.withdrawn||s.active===false)?'<b class="err">Withdrawn</b>'+(s.withdrawnAt?'<br><span class="muted">'+esc(String(s.withdrawnAt).slice(0,10))+'</span>':'')+(s.withdrawReason?'<br><span class="muted">'+esc(s.withdrawReason)+'</span>':''):'<span class="ok">Active</span>'}</td>
+  ${ME.role==='principal'?`<td>${esc(s.mobile||'—')}</td><td>${esc(s.username||'No login')}</td><td>${s.temporaryPassword?esc(s.temporaryPassword):(s.passwordChanged?'Changed by user':'Reset to get new')}</td><td>${s.username&&s.temporaryPassword?`<button class="btn" onclick="sendStaffLogin('${s.id}','whatsapp')">WhatsApp</button> <button class="btn alt" onclick="sendStaffLogin('${s.id}','sms')">SMS</button>`:(s.username?'<span class="muted">Reset to send new</span>':'')}</td><td>${s.username?`<button class="btn alt" onclick="resetStaffPw('${esc(s.username)}')">Reset password</button>`:''}</td><td>Rs ${s.salaryPackage||0}</td><td><button class="btn alt" onclick="makeSlip('${s.id}')">Generate slip</button></td><td><button class="btn alt" onclick="editStaff('${s.id}')">Edit</button></td><td>${(s.withdrawn||s.active===false)?`<button class="btn" onclick="toggleStaffWithdraw('${s.id}',false)">Reactivate Staff</button>`:`<button class="btn alt" onclick="toggleStaffWithdraw('${s.id}',true)">Withdraw</button>`} <button class="btn danger" onclick="deleteStaff('${s.id}')">Delete</button></td>`:''}</tr>`).join('')}</table></div>
   ${ME.role==='principal'?`<div class="card"><h3>Salary slips</h3><table><tr><th>Name</th><th>Month</th><th>Net</th><th>Paid</th><th>Balance</th><th></th></tr>
   ${slips.map(s=>`<tr><td>${esc(s.name)}</td><td>${s.month}</td><td>${s.net}</td><td>${s.paid}</td><td>${s.balance}</td><td>${s.balance?`<button class="btn alt" onclick="paySlip('${s.id}',${s.balance})">Pay</button>`:esc(s.receipt||'Paid')}</td></tr>`).join('')}</table></div>`:''}`;
 };
@@ -588,6 +589,40 @@ window.resetStaffPw=async username=>{try{
     }
   else alert('Username: '+r.username+'\nNew temporary password: '+r.temporaryPassword);
 }catch(e){alert(e.message);}};
+
+window.editStaff=id=>{
+  const s=(window._staff||[]).find(x=>x.id===id); if(!s)return;
+  const des=['Teacher','Accounts & Attendance Officer','Principal','Guard','Aya','Office Staff','Peon','Driver','Other'];
+  const cats=s.categories||[];
+  $('#staffEdit').innerHTML=`<div class="card" style="border:2px solid #0b6b4f"><h3>Edit staff — ${esc(s.name)}</h3><div class="row">
+    <input id="esName" placeholder="Name" value="${esc(s.name||'')}"><select id="esDes">${des.map(d=>`<option ${d===s.designation?'selected':''}>${d}</option>`).join('')}</select>
+    <input id="esUser" placeholder="Username (for login)" value="${esc(s.username||'')}"><input id="esMobile" type="tel" placeholder="Mobile number (for SMS / WhatsApp)" value="${esc(s.mobile||'')}"></div>
+    <div class="row"><select id="esSubj"><option value="">Subject</option>${SUBJS.map(x=>`<option ${x===s.subject?'selected':''}>${x}</option>`).join('')}</select>
+    <select id="esCat" multiple size="3">${CATS.map(c=>`<option ${cats.includes(c)?'selected':''}>${c}</option>`).join('')}</select>
+    <input id="esSal" type="number" placeholder="Monthly salary package" value="${s.salaryPackage||''}"></div>
+    <p class="muted">Change name, designation, subject, categories, mobile, username or salary, then Save. Teacher subject/categories update the login access also.</p>
+    <button class="btn" onclick="saveStaff('${s.id}')">Save changes</button> <button class="btn alt" onclick="document.querySelector('#staffEdit').innerHTML=''">Cancel</button><div id="esMsg"></div></div>`;
+  $('#staffEdit').scrollIntoView({behavior:'smooth',block:'center'});
+};
+window.saveStaff=async id=>{try{
+  const cats=[...$('#esCat').selectedOptions].map(o=>o.value);
+  const r=await post('/staff/update',{staffId:id,name:$('#esName').value.trim(),designation:$('#esDes').value,username:$('#esUser').value.trim(),mobile:$('#esMobile').value.trim(),subject:$('#esSubj').value,categories:cats,salaryPackage:$('#esSal').value});
+  alert('Saved.'+(r.login&&r.login.created?'\nNew login created.\nUsername: '+r.login.username+'\nTemporary password: '+r.login.temporaryPassword:''));
+  shell();
+}catch(e){msg($('#esMsg'),e.message);}};
+window.deleteStaff=async id=>{
+  const s=(window._staff||[]).find(x=>x.id===id); if(!s)return;
+  if(!confirm('Delete '+s.name+'?\n\nStaff record'+(s.username?' and login ('+s.username+')':'')+' will be deleted. This cannot be undone.'))return;
+  try{await post('/staff/delete',{staffId:id});alert(s.name+' deleted.');shell();}catch(e){alert(e.message);}
+};
+
+window.toggleStaffWithdraw=async(id,w)=>{
+  const s=(window._staff||[]).find(x=>x.id===id); if(!s)return;
+  let reason='';
+  if(w){ if(!confirm('Withdraw '+s.name+'? Login will be blocked. Records will be retained and you can reactivate later.'))return; reason=prompt('Reason for withdrawal (optional)','')||''; }
+  else if(!confirm('Reactivate '+s.name+'? The same ID and password will work again.'))return;
+  try{await post(w?'/staff/withdraw':'/staff/reactivate',{staffId:id,reason});window._staffFilter=w?'withdrawn':'active';shell();}catch(e){alert(e.message);}
+};
 window.makeSlip=async id=>{try{await post('/salary',{staffId:id,month:new Date().toISOString().slice(0,7)});shell();}catch(e){alert(e.message);}};
 window.paySlip=async(id,bal)=>{const amt=prompt('Pay amount (balance Rs '+bal+')',bal);if(amt){await post('/salary/pay',{slipId:id,amount:Number(amt)});shell();}};
 

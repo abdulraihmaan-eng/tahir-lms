@@ -103,3 +103,5 @@ html.view-mobile .db-opts{grid-template-columns:1fr}
 .notif-modal-card h3{margin-top:0}
 button.btn:disabled{opacity:.6;cursor:wait}
 html.view-mobile .notif-student-list{height:260px}
+
+.btn.danger{background:#b3261e;color:#fff;border-color:#b3261e}

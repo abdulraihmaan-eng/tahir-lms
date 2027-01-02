@@ -680,6 +680,69 @@ module.exports = async (req, res) => {
       const rec = u.staffRecordId ? await store.get('staffRecords', u.staffRecordId) : null;
       return send(res, 200, { username: u.username, temporaryPassword: pw, name: rec ? rec.name : u.name, mobile: rec ? (rec.mobile || '') : '', subject: rec ? (rec.subject || '') : '', categories: rec ? (rec.categories || []) : [] });
     }
+    if (path === '/staff/update' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = await store.get('staffRecords', body.staffId);
+      if (!rec) return err(res, 404, 'Staff not found');
+      const name = String(body.name || '').trim();
+      if (!name) return err(res, 400, 'Name is required.');
+      const designations = ['Teacher', 'Accounts & Attendance Officer', 'Principal', 'Guard', 'Aya', 'Office Staff', 'Peon', 'Driver', 'Other'];
+      const designation = designations.includes(body.designation) ? body.designation : rec.designation;
+      const subject = SUBJECTS.includes(body.subject) ? body.subject : '';
+      const categories = (Array.isArray(body.categories) ? body.categories : []).filter(c => CATEGORIES.includes(c));
+      const username = String(body.username || '').trim().toLowerCase();
+      const users = await store.all('users');
+      let u = users.find(x => x.staffRecordId === rec.id) || null;
+      if (username && users.some(x => x.id !== (u && u.id) && String(x.username || '').trim().toLowerCase() === username))
+        return err(res, 409, 'This username is already used by another login. Choose a different username.');
+      rec.name = name; rec.designation = designation; rec.subject = subject;
+      rec.categories = categories;
+      rec.assignments = subject ? categories.map(c => ({ subject, category: c })) : [];
+      rec.mobile = String(body.mobile || '').trim();
+      if (body.salaryPackage !== undefined) rec.salaryPackage = Number(body.salaryPackage) || 0;
+      rec.updatedAt = now();
+      await store.put('staffRecords', rec);
+      let login = null;
+      const loginRole = designation === 'Teacher' ? 'teacher' : designation === 'Principal' ? 'principal' : designation === 'Accounts & Attendance Officer' ? 'accounts' : '';
+      if (u) {
+        if (username) u.username = username;
+        if (loginRole) u.role = loginRole;
+        u.name = rec.name; u.assignments = rec.assignments;
+        await store.put('users', u);
+        login = { username: u.username, temporaryPassword: u.mustChange ? (u.tempPw || '') : '' };
+      } else if (username && loginRole) {
+        const pw = tempPw();
+        u = { id: uid('user'), username, role: loginRole, name: rec.name, assignments: rec.assignments, staffRecordId: rec.id, pw: hashPw(pw), tempPw: pw, mustChange: true, createdAt: now() };
+        await store.put('users', u);
+        login = { username: u.username, temporaryPassword: pw, created: true };
+      }
+      return send(res, 200, { ok: true, staff: rec, login });
+    }
+    if (path === '/staff/delete' && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = await store.get('staffRecords', body.staffId);
+      if (!rec) return err(res, 404, 'Staff not found');
+      const users = await store.all('users');
+      const u = users.find(x => x.staffRecordId === rec.id) || null;
+      if (u && u.id === user.id) return err(res, 400, 'You cannot delete your own login.');
+      if (u) { await store.delWhere('sessions', { userId: u.id }); await store.del('users', u.id); }
+      await store.del('staffRecords', rec.id);
+      return send(res, 200, { ok: true, deleted: rec.name, loginDeleted: !!u });
+    }
+    if ((path === '/staff/withdraw' || path === '/staff/reactivate') && method === 'POST') {
+      if (!need(['principal'])) return;
+      const rec = await store.get('staffRecords', body.staffId);
+      if (!rec) return err(res, 404, 'Staff not found');
+      const u = (await store.all('users')).find(x => x.staffRecordId === rec.id) || null;
+      const withdraw = path === '/staff/withdraw';
+      if (withdraw && u && u.id === user.id) return err(res, 400, 'You cannot withdraw your own login.');
+      rec.active = !withdraw; rec.withdrawn = withdraw;
+      if (withdraw) { rec.withdrawnAt = now(); rec.withdrawReason = String(body.reason || '').trim(); }
+      else { rec.reactivatedAt = now(); rec.withdrawnAt = null; rec.withdrawReason = ''; }
+      await store.put('staffRecords', rec);
+      if (u) { u.disabled = withdraw; await store.put('users', u); if (withdraw) await store.delWhere('sessions', { userId: u.id }); }
+      return send(res, 200, { ok: true, staff: rec, withdrawn: withdraw });
+    }
     if (path === '/staff/update-mobile' && method === 'POST') {
       if (!need(['principal'])) return;
       const rec = await store.get('staffRecords', body.staffId);
