@@ -206,15 +206,28 @@ function studentRow(s){
     ${s.withdrawn?'':`<button class="btn alt" onclick="toggleWithdraw('${s.id}',true)">Withdraw</button>`}
     <button class="btn alt" onclick="toggleOverride('${s.id}',${!s.practiceOverride})">${s.practiceOverride?'Remove practice override':'Practice override'}</button></td>`:''}</tr>`;}
 window._studentFilter='active';
+window._studentClassFilters=window._studentClassFilters||{category:'',year:'',cls:'',section:''};
+const studentYear=s=>/second/i.test(s.class||'')?'Second Year':/first/i.test(s.class||'')?'First Year':'';
 window.setStudentFilter=f=>{window._studentFilter=f;filterStudents();};
+window.clearStudentFilters=()=>{window._studentClassFilters={category:'',year:'',cls:'',section:''};
+  ['sfCategory','sfYear','sfClass','sfSection'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  const q=$('#studentSearch'); if(q)q.value=''; filterStudents();};
 window.filterStudents=()=>{
   const q=($('#studentSearch')?.value||'').trim().toLowerCase();
   const f=window._studentFilter||'active';
+  const cf=window._studentClassFilters||(window._studentClassFilters={category:'',year:'',cls:'',section:''});
+  [['sfCategory','category'],['sfYear','year'],['sfClass','cls'],['sfSection','section']].forEach(([id,key])=>{const e=document.getElementById(id);if(e)cf[key]=e.value;});
   const all=window._students||[];
-  const list=all.filter(s=>(f==='all'||(f==='withdrawn'?s.withdrawn:!s.withdrawn))&&(!q||[s.rollNumber,s.name,s.fatherName,s.class,s.section,s.category,s.parentMobile,s.withdrawn?'withdrawn':'active'].join(' ').toLowerCase().includes(q)));
-  const tb=$('#studentRows'); if(tb)tb.innerHTML=list.map(studentRow).join('')||'<tr><td colspan="7">'+(f==='withdrawn'?'No withdrawn student found. Withdrawn students will appear in this list.':'No student found.')+'</td></tr>';
+  const list=all.filter(s=>(f==='all'||(f==='withdrawn'?s.withdrawn:!s.withdrawn))
+    &&(!cf.category||s.category===cf.category)
+    &&(!cf.year||studentYear(s)===cf.year)
+    &&(!cf.cls||(s.class||'')===cf.cls)
+    &&(!cf.section||(s.section||'')===cf.section)
+    &&(!q||[s.rollNumber,s.name,s.fatherName,s.class,s.section,s.category,s.parentMobile,s.withdrawn?'withdrawn':'active'].join(' ').toLowerCase().includes(q)));
+  const tb=$('#studentRows'); if(tb)tb.innerHTML=list.map(studentRow).join('')||'<tr><td colspan="7">'+(f==='withdrawn'&&!cf.category&&!cf.year&&!cf.cls&&!cf.section&&!q?'No withdrawn student found. Withdrawn students will appear in this list.':'No student found for the selected filters. Tap Clear Filters to see all students.')+'</td></tr>';
   const act=all.filter(s=>!s.withdrawn).length, wd=all.length-act;
-  const c=$('#studentCount'); if(c)c.textContent='Showing '+list.length+' students — Active: '+act+' · Withdrawn: '+wd+' · Total: '+all.length;
+  const chosen=[cf.category,cf.year,cf.cls,cf.section?('Section '+cf.section):''].filter(Boolean);
+  const c=$('#studentCount'); if(c)c.textContent='Showing '+list.length+' students'+(chosen.length?' — '+chosen.join(' · '):'')+' — Active: '+act+' · Withdrawn: '+wd+' · Total: '+all.length;
   [['sfActive','active'],['sfWithdrawn','withdrawn'],['sfAll','all']].forEach(([id,val])=>{const b=document.getElementById(id);if(b){b.className='btn'+(f===val?'':' alt');}});
   const ba=document.getElementById('sfActive'); if(ba)ba.textContent='Active Students ('+act+')';
   const bw=document.getElementById('sfWithdrawn'); if(bw)bw.textContent='Withdrawn Students ('+wd+')';
@@ -223,8 +236,22 @@ window.filterStudents=()=>{
 VIEWS.students=async v=>{
   const d=await api('/students'); window._students=d.students;
   window._studentFilter=window._studentFilter||'active';
+  const cf=window._studentClassFilters||(window._studentClassFilters={category:'',year:'',cls:'',section:''});
+  const countOf=fn=>d.students.filter(fn).length;
+  const distinct=key=>[...new Set(d.students.map(s=>s[key]||'').filter(Boolean))].sort();
+  const opts=(allLabel,values,selected,countFn)=>`<option value="">${allLabel} (${d.students.length})</option>`+values.map(val=>`<option value="${esc(val)}"${val===selected?' selected':''}>${esc(val)} (${countFn(val)})</option>`).join('');
+  const catValues=[...CATS,...distinct('category').filter(c=>!CATS.includes(c))];
+  const sections=distinct('section');
   v.innerHTML=`<div class="card" id="studentsCard"><h2>Students (${d.students.length})</h2>
   <div class="row"><input id="studentSearch" type="search" placeholder="Search student by name, roll number, class, category or mobile" oninput="filterStudents()" style="flex:1;min-width:240px"></div>
+  <div class="row" style="margin-top:8px;align-items:end">
+    <label style="flex:1;min-width:170px">Category<select id="sfCategory" onchange="filterStudents()" style="width:100%">${opts('All Categories',catValues,cf.category,val=>countOf(s=>s.category===val))}</select></label>
+    <label style="flex:1;min-width:150px">Year<select id="sfYear" onchange="filterStudents()" style="width:100%">${opts('All Years',['First Year','Second Year'],cf.year,val=>countOf(s=>studentYear(s)===val))}</select></label>
+    <label style="flex:1;min-width:190px">Class<select id="sfClass" onchange="filterStudents()" style="width:100%">${opts('All Classes',distinct('class'),cf.cls,val=>countOf(s=>(s.class||'')===val))}</select></label>
+    ${sections.length?`<label style="flex:1;min-width:130px">Section<select id="sfSection" onchange="filterStudents()" style="width:100%">${opts('All Sections',sections,cf.section,val=>countOf(s=>(s.section||'')===val))}</select></label>`:''}
+    <button class="btn alt" onclick="clearStudentFilters()">Clear Filters</button>
+  </div>
+  <p class="muted">Select a category, year or class to view only those students. For example, select MDCAT / NUMS to view only MDCAT students, or First Year to view only First Year students.</p>
   <div class="row" style="margin-top:8px">
     <button class="btn" id="sfActive" onclick="setStudentFilter('active')">Active Students</button>
     <button class="btn alt" id="sfWithdrawn" onclick="setStudentFilter('withdrawn')">Withdrawn Students</button>
